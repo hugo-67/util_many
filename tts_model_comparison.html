@@ -5,7 +5,7 @@ Markdown reader: import/drop .md/.markdown/.txt or type/paste in the editor.
 Local speech normalization and chunking in tts_markdown_speech.js; plain text
 mode bypasses normalization. Preview is text-only. Speech uses a serialized
 model producer and Web Audio clock scheduling, with ~20s lookahead, bounded
-WAV export (10 min), cancel-safe Pocket request IDs and native speech chunks.
+WAV export (10 min / 32 MiB), cancel-safe Pocket request IDs and native speech chunks.
 Pause suspends playback and stops requesting new chunks; one inference may
 finish in flight. No model is downloaded until selected. Keep the tab active.
 Purpose: compare seven TTS backends on the actual browser/device, independently of
@@ -87,7 +87,7 @@ Source references and reproduction notes appear in the About panel.
 <div><label for="mdTechnical">Technical speech</label><select id="mdTechnical"><option value="on">Expand common symbols, units and acronyms</option><option value="off">Keep ordinary text unchanged</option></select></div></div>
 <p class="small">Headings, lists, tasks, emphasis, links, image captions, tables, quotes, front matter, footnotes, HTML, code and basic math are handled locally. Complex nested Markdown and LaTeX are best-effort.</p>
 <div class="row"><button id="previewSpeech" type="button">Preview spoken text</button><button id="copySpeech" type="button" disabled>Copy spoken text</button></div><div id="previewInfo" class="doc-status"></div><pre id="speechPreview" class="md-preview" hidden></pre></details>
-<div class="row" style="margin-top:10px"><label><input type="checkbox" id="keepWav" checked> Retain WAV for export (up to 10 minutes)</label></div>
+<div class="row" style="margin-top:10px"><label><input type="checkbox" id="keepWav" checked> Retain WAV for export (up to 10 minutes / 32 MiB)</label></div>
 <div class="controls"><button id="play" type="button" class="primary" disabled>▶ Play</button><button id="pause" type="button" disabled>⏸ Pause</button><button id="resume" type="button" disabled>⏵ Resume</button><button id="stop" type="button" class="danger" disabled>■ Stop</button><button id="download" type="button" disabled>↓ WAV</button></div>
 <div id="readProgress" class="readprogress" aria-live="polite">No reading in progress.</div><p class="small">Model and voice changes still announce their names. Play reads the document in small, sentence-aware chunks; upcoming audio is generated while current audio plays. Pause stops playback and further chunk requests (one active inference may finish). Very slow devices may still need to buffer. File import never starts playback automatically.</p>
 </div>
@@ -129,7 +129,7 @@ const logLines=[];
 const engineQueues=new WeakMap();
 function modelWork(backend,fn){let q=engineQueues.get(backend);if(!q){q=md.serial();engineQueues.set(backend,q)}return q(fn)}
 function releaseBackend(backend){if(!backend)return Promise.resolve();return modelWork(backend,()=>backend.dispose?.())}
-let activeRead=null,nativeFinish=null;
+let activeRead=null;const nativeWaiters=new Set();
 let audioEl=new Audio();audioEl.preload='auto';let audioFinish=null;
 let audioCtx=null;
 let fileRevision=0,previewText='';
@@ -157,7 +157,7 @@ function setGenerated(blob){if(session.objectUrl){URL.revokeObjectURL(session.ob
 function clearPlayback(){
  const job=activeRead;activeRead=null;
  if(job){job.canceled=true;for(const src of job.sources){try{src.stop()}catch{}}job.sources.clear()}
- if(nativeFinish){const finish=nativeFinish;nativeFinish=null;finish()}
+ for(const finish of nativeWaiters)finish();nativeWaiters.clear();
  if(audioFinish){const finish=audioFinish;audioFinish=null;finish()}
  audioEl.pause();audioEl.removeAttribute('src');audioEl.load();
  if(audioCtx?.state==='suspended')audioCtx.resume().catch(()=>{});
@@ -171,7 +171,7 @@ function stopPlayback(){
 function takeAudioGesture(){if(!audioCtx){try{audioCtx=new (window.AudioContext||window.webkitAudioContext)({latencyHint:'playback'})}catch(e){log('AudioContext unavailable: '+e.message)}}if(audioCtx?.state==='suspended')audioCtx.resume().catch(()=>{});/* Call inside select/Play user gesture for iOS. */}
 function emptyAudio(){setGenerated(null);clearMetrics()}
 async function resetEngine(){stopPlayback();const old=session.backend;session.backend=null;session.loading=false;session.autoPending=false;emptyAudio();assignVoices([],null);if(old?.dispose)try{await old.dispose()}catch(e){log('Release: '+e.message)}}
-async function initBrowser(){if(!('speechSynthesis' in window))throw Error('SpeechSynthesis is not available');const update=()=>{if(session.id!=='browser')return;const voices=speechSynthesis.getVoices();assignVoices(voices.map(v=>({id:v.voiceURI,name:v.name+' · '+v.lang+(v.localService?' · local':' · possibly remote')})),voices.find(v=>v.lang.startsWith('en'))?.voiceURI);};update();speechSynthesis.addEventListener?.('voiceschanged',update);return {kind:'browser',async generate(text){return {nativeText:text}},dispose(){speechSynthesis.cancel()}}}
+async function initBrowser(){if(!('speechSynthesis' in window))throw Error('SpeechSynthesis is not available');const update=()=>{if(session.id!=='browser')return;const voices=speechSynthesis.getVoices(),existing=getVoice();assignVoices(voices.map(v=>({id:v.voiceURI,name:v.name+' · '+v.lang+(v.localService?' · local':' · possibly remote')})),voices.some(v=>v.voiceURI===existing)?existing:voices.find(v=>v.lang.startsWith('en'))?.voiceURI);};update();speechSynthesis.addEventListener?.('voiceschanged',update);return {kind:'browser',async generate(text){return {nativeText:text}},dispose(){speechSynthesis.removeEventListener?.('voiceschanged',update);speechSynthesis.cancel()}}}
 async function initKitten(){if(!window.KittenTTSWeb)await loadScript(KITTEN_JS);const {KittenTTS}=window.KittenTTSWeb||{};if(!KittenTTS)throw Error('Kitten browser SDK not available');const engine=await KittenTTS.create({model:'nano-int8',defaultVoice:'bella',analytics:false},(p,info)=>setProgress((p||0)*100,info?.asset||info?.stage||'Loading Kitten assets'));assignVoices(['bella','jasper','luna','bruno','rosie','hugo','kiki','leo'],'bella');return {kind:'wav',async generate(text,voice){const x=await engine.generate(text,{voice,speed:speed()});return fileBlob(x.wavData())},dispose:()=>engine.dispose()}}
 async function initKokoro(){
  const {KokoroTTS}=await import(KOKORO_JS);
@@ -197,20 +197,11 @@ async function initKokoro(){
  const entries=Array.isArray(voices)?voices.map(v=>typeof v==='string'?v:(v.id||v.name)):Object.keys(voices||{});
  assignVoices(entries.length?entries:['af_heart','af_bella','af_sky','am_adam','bm_george'],'af_heart');
  return {kind:'wav',async generate(text,voice){
-  // Long text fed in one call can hang on low-memory browser WASM. Generate
-  // manageable phrases and concatenate PCM at the authoritative sample rate.
-  const pieces=text.match(/[^.!?\n]+[.!?\n]*|[^.!?\n]+$/g)?.map(x=>x.trim()).filter(Boolean)||[text];
-  const chunks=[];for(let p of pieces){while(p.length>155){let at=p.lastIndexOf(' ',155);if(at<45)at=155;chunks.push(p.slice(0,at).trim());p=p.slice(at).trim()}if(p)chunks.push(p)}
-  const pcm=[];let rate=null;
-  for(let i=0;i<chunks.length;i++){
-   status(`Kokoro: generating segment ${i+1}/${chunks.length} (${device})`);
-   // Reject rather than leaving the UI indefinitely at "Synthesizing".
-   const a=await withDeadline(tts.generate(chunks[i],{voice,speed:speed()}),90000,'Kokoro segment '+(i+1));
-   if(a?.audio&&a?.sampling_rate){if(rate&&rate!==a.sampling_rate)throw Error('Kokoro changed sample rate between segments');rate=a.sampling_rate;pcm.push(a.audio)}
-   else if(typeof a?.toBlob==='function'&&chunks.length===1)return a.toBlob();
-   else throw Error('Kokoro returned an unknown audio representation');
-  }
-  return wav(joinPCM(pcm.map(x=>x instanceof Float32Array?x:new Float32Array(x))),rate);
+  // The common document reader already limits Kokoro chunks to 155 chars.
+  const a=await withDeadline(tts.generate(text,{voice,speed:speed()}),90000,'Kokoro speech generation');
+  if(a?.audio&&a?.sampling_rate)return wav(a.audio instanceof Float32Array?a.audio:new Float32Array(a.audio),a.sampling_rate);
+  if(typeof a?.toBlob==='function')return a.toBlob();
+  throw Error('Kokoro returned an unknown audio representation');
  },dispose:async()=>{await tts.dispose?.()}};
 }
 async function initPiper(){
@@ -299,7 +290,7 @@ async function buildBackend(id){if(id==='browser')return initBrowser();if(id==='
 // Audio is scheduled on one clock: adjacent buffers start exactly where the
 // preceding one ends. The producer stays at most ~20 s ahead, plus one chunk.
 // Slow inference can still underrun; count and report it instead of hiding it.
-const MAX_AHEAD=20, MAX_EXPORT_SECONDS=600;
+const MAX_AHEAD=20, MAX_EXPORT_SECONDS=600, MAX_EXPORT_BYTES=32*1024*1024;
 const sleep=ms=>new Promise(r=>setTimeout(r,ms));
 const current=job=>activeRead===job&&!job.canceled&&job.version===session.version;
 function docProgress(job,extra=''){
@@ -310,17 +301,21 @@ function docProgress(job,extra=''){
 function retainPCM(job,buffer,rate){
  job.duration+=buffer.length/rate;
  if(!job.retain)return;
- if(job.duration>MAX_EXPORT_SECONDS||(job.exportRate&&job.exportRate!==rate)){
+ if(job.duration>MAX_EXPORT_SECONDS||job.exportBytes+buffer.length*2>MAX_EXPORT_BYTES||(job.exportRate&&job.exportRate!==rate)){
   job.retain=false;job.pcm=[];job.exportLimited=true;return;
  }
- job.exportRate=rate;job.pcm.push(buffer.slice());
+ job.exportRate=rate;
+ // Keep packed int16 chunks (half the size of float32), not whole audio buffers.
+ const bytes=new Uint8Array(buffer.length*2), view=new DataView(bytes.buffer);
+ for(let i=0;i<buffer.length;i++){const x=Math.max(-1,Math.min(1,buffer[i]));view.setInt16(i*2,x<0?x*32768:x*32767,true)}
+ job.pcm.push(bytes);job.exportBytes+=bytes.length;
 }
 function scheduleBuffer(job,buffer,pcm=null){
  if(!current(job))return;
  const ctx=audioCtx,now=ctx.currentTime,first=!job.started;
  if(!first&&job.next<now-0.035)job.underruns++;
  // Only add a startup safety margin after a true underrun, not every chunk.
- const at=first||job.next<now?now+0.045:job.next;
+ const at=first||job.next<now?now+(job.backend.kind==='pocket'?0.25:0.045):job.next;
  const src=ctx.createBufferSource();src.buffer=buffer;src.playbackRate.value=job.playbackRate;
  // A tiny edge fade avoids clicks without inserting silence or crossfading speech.
  if(ctx.createGain){const gain=ctx.createGain();const d=buffer.duration/job.playbackRate,fade=Math.min(.004,d/4);gain.gain.setValueAtTime(0,at);gain.gain.linearRampToValueAtTime(1,at+fade);gain.gain.setValueAtTime(1,at+d-fade);gain.gain.linearRampToValueAtTime(0,at+d);src.connect(gain);gain.connect(ctx.destination);src.onended=()=>{gain.disconnect();job.sources.delete(src);docProgress(job)}}else{src.connect(ctx.destination);src.onended=()=>{job.sources.delete(src);docProgress(job)}}
@@ -349,10 +344,10 @@ function speakNative(text,job){
   const u=new SpeechSynthesisUtterance(text);
   const selected=speechSynthesis.getVoices().find(x=>x.voiceURI===job.voice);
   if(selected){u.voice=selected;u.lang=selected.lang}
-  u.rate=job.rate;nativeFinish=resolve;
+  u.rate=job.rate;const finish=()=>{nativeWaiters.delete(finish);resolve()};nativeWaiters.add(finish);
   u.onstart=()=>{if(current(job)&&!job.started){job.started=true;metric('firstMs',fmtMs(performance.now()-job.began))}};
-  u.onend=()=>{if(nativeFinish===resolve)nativeFinish=null;resolve()};
-  u.onerror=e=>{if(nativeFinish===resolve)nativeFinish=null;if(current(job))reject(Error('Speech Synthesis: '+e.error));else resolve()};
+  u.onend=finish;
+  u.onerror=e=>{nativeWaiters.delete(finish);if(current(job))reject(Error('Speech Synthesis: '+e.error));else resolve()};
   speechSynthesis.speak(u);
  });
 }
@@ -361,18 +356,26 @@ function preparedDocument(text){return $('inputMode').value==='plain'?{text,coun
 async function speakText(text,announce=false){
  if(!session.backend||session.loading||session.voiceLoading)return;
  const backend=session.backend,id=session.id,version=session.version,voice=getVoice();
+ if(!announce&&text.length>2*1024*1024){status('Text exceeds the 2 million character safety limit. Split it into smaller documents.','warn');return}
  const spoken=announce?text:preparedDocument(text).text;
  if(!spoken.trim()){status('There is no speakable text. Check the Markdown settings.','warn');return}
  const parts=md.chunks(spoken,backend.kind==='browser'?{first:180,target:240,max:260}:id==='kokoro'?{first:115,target:145,max:155}:{first:120,target:240,max:300});
  stopPlayback();setGenerated(null);
- const job={version,backend,voice,rate:Number($('speed').value)||1,playbackRate:1,chunks:parts,prepared:0,began:performance.now(),next:0,started:false,canceled:false,sources:new Set(),pcm:[],retain:backend.kind!=='browser'&&(announce||$('keepWav').checked),exportRate:0,exportLimited:false,duration:0,genMs:0,underruns:0};
+ const job={version,backend,voice,rate:Number($('speed').value)||1,playbackRate:1,chunks:parts,prepared:0,began:performance.now(),next:0,started:false,canceled:false,sources:new Set(),pcm:[],retain:backend.kind!=='browser'&&(announce||$('keepWav').checked),exportRate:0,exportBytes:0,exportLimited:false,duration:0,genMs:0,underruns:0};
  job.playbackRate=backend.kind==='pocket'||id==='piper'?job.rate:1;
  activeRead=job;session.speaking=true;session.busy=true;session.paused=false;updateControls();
  try{
   status((announce?'Announcing':'Reading')+' · '+LABELS[id]);docProgress(job);
   if(backend.kind==='browser'){
    metric('generateMs','native');session.busy=false;updateControls();
-   for(const part of parts){await waitRoom(job);if(!current(job))return;await speakNative(part,job);if(!current(job))return;job.prepared++;docProgress(job)}
+   // Queue two native utterances; the browser can prepare the next one
+   // without us canceling the current utterance between chunks.
+   const pending=[];let index=0;
+   while(index<parts.length||pending.length){
+    await waitRoom(job);if(!current(job))return;
+    while(index<parts.length&&pending.length<2){const promise=speakNative(parts[index++],job).then(()=>null,e=>e);pending.push(promise)}
+    if(pending.length){const error=await pending.shift();if(!current(job))return;if(error)throw error;job.prepared++;docProgress(job)}
+   }
   }else{
    if(!audioCtx)takeAudioGesture();if(!audioCtx)throw Error('Web Audio API unavailable');
    if(audioCtx.state==='suspended'&&!session.paused)await audioCtx.resume();
@@ -394,7 +397,12 @@ async function speakText(text,announce=false){
     metric('rtf',job.duration?(job.genMs/1000/job.duration).toFixed(2)+'×':'—');docProgress(job);
     if(job.started){session.busy=false;updateControls()}
    }
-   if(job.retain&&job.pcm.length)setGenerated(wav(joinPCM(job.pcm),job.exportRate));
+   if(job.retain&&job.pcm.length){
+    const header=new ArrayBuffer(44),v=new DataView(header);
+    const word=(at,x)=>{for(let i=0;i<x.length;i++)v.setUint8(at+i,x.charCodeAt(i))};
+    word(0,'RIFF');v.setUint32(4,36+job.exportBytes,true);word(8,'WAVE');word(12,'fmt ');v.setUint32(16,16,true);v.setUint16(20,1,true);v.setUint16(22,1,true);v.setUint32(24,job.exportRate,true);v.setUint32(28,job.exportRate*2,true);v.setUint16(32,2,true);v.setUint16(34,16,true);word(36,'data');v.setUint32(40,job.exportBytes,true);
+    setGenerated(new Blob([header,...job.pcm],{type:'audio/wav'}));
+   }
    job.pcm=[];status('All chunks generated. Playing buffered audio…');
    await waitRoom(job,true);
   }
@@ -402,7 +410,7 @@ async function speakText(text,announce=false){
  }catch(err){
   if(!current(job))return;
   for(const src of job.sources){try{src.stop()}catch{}}job.sources.clear();
-  backend.stop?.();status((job.audioError||err).message,'bad');log('Reading failed: '+(err.stack||err));docProgress(job,'error');
+  backend.stop?.();if(backend.kind==='browser')speechSynthesis.cancel();status((job.audioError||err).message,'bad');log('Reading failed: '+(err.stack||err));docProgress(job,'error');
  }finally{
   if(current(job)){activeRead=null;session.speaking=false;session.paused=false;session.busy=false;resetProgress();updateControls();storageUsage()}
  }
@@ -454,10 +462,9 @@ $('dropzone').addEventListener('drop',e=>{e.preventDefault();$('dropzone').class
 $('resetText').onclick=()=>{$('text').value=SAMPLE;$('fileInfo').textContent='Sample text restored.';editorChanged()};
 $('text').addEventListener('input',editorChanged);editorChanged();
 for(const key of ['inputMode','mdCode','mdLinks','mdMath','mdImages','mdStrikes','mdTechnical'])$(key).addEventListener('change',invalidatePreview);
-$('previewSpeech').onclick=()=>{const result=preparedDocument($('text').value);previewText=result.text;$('speechPreview').hidden=false;$('speechPreview').textContent=previewText.slice(0,20000)+(previewText.length>20000?'\n… Preview limited to 20,000 characters; speech uses the full text.':'');$('previewInfo').textContent=previewText.length.toLocaleString()+' spoken characters'+(Object.keys(result.counts).length?' · '+Object.entries(result.counts).map(([k,v])=>v+' '+k).join(', '):'');$('copySpeech').disabled=!previewText};
+$('previewSpeech').onclick=()=>{if($('text').value.length>2*1024*1024){$('previewInfo').textContent='Text too large; split it into smaller documents.';return}const result=preparedDocument($('text').value);previewText=result.text;$('speechPreview').hidden=false;$('speechPreview').textContent=previewText.slice(0,20000)+(previewText.length>20000?'\n… Preview limited to 20,000 characters; speech uses the full text.':'');$('previewInfo').textContent=previewText.length.toLocaleString()+' spoken characters'+(Object.keys(result.counts).length?' · '+Object.entries(result.counts).map(([k,v])=>v+' '+k).join(', '):'');$('copySpeech').disabled=!previewText};
 $('copySpeech').onclick=()=>navigator.clipboard.writeText(previewText).catch(e=>status('Clipboard unavailable: '+e.message,'warn'));
 $('clearLog').onclick=()=>{logLines.length=0;$('log').textContent=''};$('copyLog').onclick=()=>navigator.clipboard.writeText(logLines.join('\n')).catch(e=>status('Clipboard unavailable: '+e.message,'warn'));
-audioEl.onloadedmetadata=()=>{if(false&&Number.isFinite(audioEl.duration))metric('duration',audioEl.duration.toFixed(2)+' s')};
 const environment=[navigator.userAgentData?.platform||navigator.platform||'unknown platform','WASM: '+('WebAssembly' in window?'yes':'no'),'WebGPU: '+(navigator.gpu?'yes':'no'),'cross-origin isolated: '+(crossOriginIsolated?'yes':'no'),'CPU threads: '+(navigator.hardwareConcurrency||'?'),'memory: '+(navigator.deviceMemory||'?')+' GB'];$('environment').textContent=environment.join(' · ');
 window.addEventListener('beforeunload',()=>{stopPlayback();session.backend?.dispose?.();if(session.objectUrl)URL.revokeObjectURL(session.objectUrl);audioCtx?.close()});
 updateControls();storageUsage();log('Ready. No model requested. Select an engine to load only its weights.');
