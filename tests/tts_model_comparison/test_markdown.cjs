@@ -22,7 +22,7 @@ fence+'python','print("hi")',fence,'',
 '---','Last sentence.'
 ].join('\n');
 const d=prepare(sample);
-for(const x of ['Heading.','Bold and italic','guide','Image: A dolphin','reference','Warning. Check','1. First','Completed: Finished','To do: Pending','Metric: G P U; Value: 8 gigabytes','Metric: a pipe b; Value: 12.5 percent','Code block, python. Omitted, 1 line.','python dash m http dot server','my underscore file dot jsonl','December 11, 2026','5 to 10','25 degrees Celsius','3 gigahertz','less than or equal to','x squared plus 2 equals 5','divided by','square root of x','Footnote: Additional information','Visible & audible','Last sentence'])has(d.text,x);
+for(const x of ['Heading.','Bold and italic','guide','Image: A dolphin','reference','Warning. Check','1. First','Completed: Finished','To do: Pending','Metric: G P U; Value: 8 gigabytes','Metric: a pipe b; Value: 12.5 percent','Code block, python. Omitted, 1 line.','python dash m http dot server','my underscore file dot jsonl','December 11, 2026','5 to 10','25 degrees Celsius','3 gigahertz','less than or equal to','x squared plus 2 equals 5','divided by','square root of x','Footnote: Additional information','Visible and audible','Last sentence'])has(d.text,x);
 for(const x of ['Metadata','obsolete','https://','print("hi")','not spoken','[^1]','**Bold**'])lacks(d.text,x);
 assert.equal(d.counts.tables,1);
 const alternate=prepare(sample,{code:'read',links:'host',math:'skip',images:'skip',strikes:'read'}).text;
@@ -32,7 +32,10 @@ const skipped=prepare(fence+'js\nlet x = 2;\n'+fence,{code:'skip'});assert.equal
 has(prepare('Title\n====\n\nNext').text,'Title.');
 has(prepare('escaped \\*literal\\* and snake_case').text,'*literal* and snake_case');
 has(prepare(fence+'html\n<!-- keep this -->\n'+fence,{code:'read'}).text,'keep this');
-has(prepare('Costs $5 and $10.').text,'$5 and $10');
+has(prepare('Costs $5 and $10.').text,'5 dollars and 10 dollars');
+has(prepare('$x^{20}$ and 2e-3').text,'x to the power of 20');
+has(prepare('$x^{20}$ and 2e-3').text,'2 times ten to the power of minus 3');
+has(prepare('Use '+tick+'<script>example'+tick+' now.').text,'script greater than example now');
 const large=('This is a complete sentence with enough words to span chunks. ').repeat(1800).trim();
 const p=chunks(large,{first:100,target:230,max:250});assert.ok(p.length>100);assert.ok(p[0].length<=100);assert.ok(p.every(x=>x.length<=250&&x.length>0));assert.equal(p.join(' '),large);
 const long='🐬'.repeat(250);assert.equal(chunks(long,{first:91,target:93,max:95}).join(''),long);
