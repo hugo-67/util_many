@@ -77,6 +77,14 @@ const finished=()=>!state().session.speaking&&!state().session.busy;
  assert.ok(gen[baseGen+1].begin-first.wall<100,'Next synthesis must begin before first playback ends');
  el('pause').onclick();const prepared=gen.length;await sleep(35);assert.equal(gen.length,prepared,'Pause must not request more chunks');el('resume').onclick();
  await until(finished,'all WAV chunks',4000);assert.ok(state().session.generated instanceof Blob);assert.ok(state().session.generated.size>44);assert.equal(maxConcurrent,1);
+ // Balanced startup retains a short passage until its initial buffer is
+ // ready. The short-document flush must still play it, even under 4 seconds.
+ el('bufferMode').value='balanced';el('keepWav').checked=false;delay=25;
+ const pre=scheduled.length;el('text').value=('This is a sentence for startup buffering. ').repeat(12);el('play').onclick();
+ await until(()=>state().activeRead?.pending.length>0,'initial prebuffer');
+ assert.equal(scheduled.length,pre,'No playback before the selected initial buffer');
+ await until(finished,'short prebuffered document');assert.ok(scheduled.length>pre);assert.equal(state().session.generated,null);
+ el('bufferMode').value='fast';el('keepWav').checked=true;
  // Stop while the non-cancelable model is generating, then restart. Its late
  // result must be discarded and a second inference must never overlap it.
  delay=45;el('text').value='First canceled document';const g0=gen.length,s0=scheduled.length;el('play').onclick();await until(()=>gen.length>g0,'in-flight generation');el('stop').onclick();el('text').value='Second document';el('play').onclick();await until(finished,'restart after cancellation');assert.equal(scheduled.length,s0+1);assert.equal(maxConcurrent,1);
