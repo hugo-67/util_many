@@ -23,7 +23,7 @@ class El{
  click(){this.onclick?.()}
 }
 const el=id=>elements.get(id)||(elements.set(id,new El(id)),elements.get(id));
-el('text').value='A local TTS smoke test';el('speed').value='1';el('inputMode').value='markdown';el('keepWav').checked=true;
+el('text').value='A local TTS smoke test';el('speed').value='1';el('inputMode').value='markdown';el('keepWav').checked=true;el('bufferMode').value='fast';
 const voices=[{voiceURI:'en',name:'English',lang:'en-US',localService:true},{voiceURI:'uk',name:'British',lang:'en-GB',localService:true}];
 let nativeQueue=[],nativeActive=null,nativeTimer=null,nativePaused=false,maxNative=0;
 function nativePump(){if(nativePaused||nativeTimer)return;if(!nativeActive)nativeActive=nativeQueue.shift();if(!nativeActive)return;const u=nativeActive;u.onstart?.();nativeTimer=setTimeout(()=>{nativeTimer=null;nativeActive=null;u.onend?.();nativePump()},12)}
@@ -84,6 +84,6 @@ const finished=()=>!state().session.speaking&&!state().session.busy;
  await select('pocket18');assert.equal(workers[0].url,'./tts_pocket18_worker.js');assert.match(el('status').textContent,/Pocket mock model unavailable/i);assert.equal(el('play').disabled,true);
  pocketWorks=true;await select('pocket18');const worker=workers[workers.length-1];assert.ok(worker.messages.some(m=>m.type==='generate'&&m.data.requestId));
  const p0=scheduled.length;el('text').value='Streamed local speech.';el('play').onclick();await until(finished,'Pocket streaming');assert.equal(scheduled.length,p0+1);
- const count=scheduled.length;el('text').value='Stopped Pocket document';el('play').onclick();await until(()=>worker.messages.filter(m=>m.type==='generate').length>=3,'Pocket generation started');el('stop').onclick();await sleep(30);assert.equal(scheduled.length,count,'Canceled Pocket packets must not play');
+ el('text').value='Stopped Pocket document';el('play').onclick();await until(()=>worker.messages.filter(m=>m.type==='generate').length>=3,'Pocket generation started');el('stop').onclick();const count=scheduled.length;el('text').value='Replacement Pocket document';el('play').onclick();await until(finished,'Pocket restart after cancellation');await sleep(30);assert.equal(scheduled.length,count+1,'Only the replacement request may schedule new audio');
  console.log('PASS UI: lazy engines, announcements, Markdown import/drop/preview, native queue, contiguous WAV scheduling, pause/cancel, serial inference, Pocket request IDs');
 })().catch(e=>{console.error(e);process.exitCode=1});
