@@ -19,9 +19,14 @@ function technical(s){
  return s.replace(/\b(?:JSONL|JSON|HTTP|HTTPS|HTML|CSS|URL|URLs|API|APIs|CPU|GPU|RAM|VRAM|SSD|USB|CLI|SSH|SQL|TTS|AI|ML|LLM|LLMs|WASM|ONNX|UTF|PDF|CSV|FPS|RTF|UUID|DNS|IP|TCP|UDP|IDE|PR|EOF|CI|CD)\b/g,x=>({JSON:'J son',JSONL:'J son L',WASM:'wasm',ONNX:'Onyx',RAM:'ram',URLs:'U R Ls',APIs:'A P Is',LLMs:'L L Ms'}[x]||x.split('').join(' ')))
  .replace(/\b(\d+(?:\.\d+)?)\s*(GB|MB|KB|TB|GHz|MHz|kHz|Hz|ms|µs|ns)\b/g,(_,n,u)=>n+' '+({GB:'gigabytes',MB:'megabytes',KB:'kilobytes',TB:'terabytes',GHz:'gigahertz',MHz:'megahertz',kHz:'kilohertz',Hz:'hertz',ms:'milliseconds','µs':'microseconds',ns:'nanoseconds'}[u]))
  .replace(/(\d)\s*%/g,'$1 percent')
+ .replace(/(^|[\s(])\$(\d[\d,]*(?:\.\d+)?)/g,(_,p,n)=>p+n+' dollars')
+ .replace(/\b(\d+(?:\.\d+)?)\s*[eE]([+-]?\d+)\b/g,(_,a,b)=>a+' times ten to the power of '+(b.startsWith('-')?'minus '+b.slice(1):b.replace(/^\+/,'')))
+ .replace(/(\d)\s*\+\s*(?=\d)/g,'$1 plus ')
+ .replace(/\s&\s/g,' and ')
  .replace(/(\d)\s*×\s*(?=\d)/g,'$1 times ').replace(/(\d)×/g,'$1 times')
  .replace(/(<=|>=|!=|==|≤|≥|≠|±|≈|→|←|⇒|÷|×)/g,x=>' '+({'<=':'less than or equal to','>=':'greater than or equal to','!=':'not equal to','==':'equals','≤':'less than or equal to','≥':'greater than or equal to','≠':'not equal to','±':'plus or minus','≈':'approximately','→':'to','←':'from','⇒':'implies','÷':'divided by','×':'times'}[x])+' ')
  .replace(/(\d)\s*([<>])\s*(?=\d)/g,(_,n,op)=>n+(op==='<'?' less than ':' greater than '))
+ .replace(/([A-Za-z0-9])\s+([<>])\s+(?=[A-Za-z0-9])/g,(_,n,op)=>n+(op==='<'?' less than ':' greater than '))
  .replace(/\b(\d{4})-(\d{2})-(\d{2})\b/g,(_,y,m,d)=>{const month=['January','February','March','April','May','June','July','August','September','October','November','December'][Number(m)-1];return month&&Number(d)>=1&&Number(d)<=31?month+' '+Number(d)+', '+y:y+' dash '+m+' dash '+d})
  .replace(/\b(\d+)(?:\s+[-–]\s+|–)(?=\d+\b)/g,'$1 to ')
  .replace(/\be\.g\./gi,'for example').replace(/\bi\.e\./gi,'that is').replace(/\bvs\./gi,'versus')
@@ -40,11 +45,12 @@ function mathSpeech(s){
  .replace(/\\(?:text|mathrm|mathbf|operatorname)\{([^{}]*)\}/g,'$1')
  .replace(/\\frac\{([^{}]+)\}\{([^{}]+)\}/g,'($1) divided by ($2)')
  .replace(/\\sqrt\{([^{}]+)\}/g,'square root of $1')
- .replace(/\^\{?2\}?/g,' squared ').replace(/\^\{?3\}?/g,' cubed ')
- .replace(/\^\{([^{}]+)\}|\^([A-Za-z0-9])/g,(_,a,b)=>' to the power of '+(a||b)+' ')
+ .replace(/\\(?:sum|int)_\{([^{}]+)\}\^\{([^{}]+)\}/g,(x,a,b)=>(x.startsWith('\\sum')?'sum':'integral')+' from '+a+' to '+b)
+ .replace(/\^(?:\{2\}|2(?!\d))/g,' squared ').replace(/\^(?:\{3\}|3(?!\d))/g,' cubed ')
+ .replace(/\^\{([^{}]+)\}|\^(\d+|[A-Za-z])/g,(_,a,b)=>' to the power of '+(a||b)+' ')
  .replace(/_\{([^{}]+)\}|_([A-Za-z0-9])/g,(_,a,b)=>' sub '+(a||b)+' ')
  .replace(/\\([A-Za-z]+)/g,(_,x)=>' '+({cdot:'times',times:'times',div:'divided by',leq:'less than or equal to',geq:'greater than or equal to',neq:'not equal to',approx:'approximately',pm:'plus or minus',infty:'infinity',sum:'sum',int:'integral',to:'to',alpha:'alpha',beta:'beta',gamma:'gamma',theta:'theta',pi:'pi',mu:'mu',sigma:'sigma',Delta:'delta',log:'log',ln:'natural log'}[x]||x)+' ')
- .replace(/[{}]/g,' ').replace(/[=+*/<>-]/g,x=>' '+({'=':'equals','+':'plus','*':'times','/':'divided by','<':'less than','>':'greater than','-':'minus'}[x])+' ');
+ .replace(/[{}]/g,' ').replace(/[=+*/<>%-]/g,x=>' '+({'=':'equals','+':'plus','*':'times','/':'divided by','<':'less than','>':'greater than','-':'minus','%':'percent'}[x])+' ');
 }
 function prepare(input,options={}){
  const o={...defaults,...options}, counts={}, blocks=[], refs=new Map(), footnotes=new Map(), usedNotes=new Set();
@@ -61,8 +67,10 @@ function prepare(input,options={}){
   while(rest){
    if(hidden){const end=hidden==='comment'?rest.indexOf('-->'):rest.search(new RegExp('</'+hidden+'\\s*>','i'));
     if(end<0){rest='';break}const close=hidden==='comment'?3:rest.slice(end).indexOf('>')+1;rest=rest.slice(end+close);hidden=null;continue}
-   const tag=rest.match(/<!--|<(script|style|template)\b[^>]*>/i);if(!tag){out+=rest;break}
-   out+=rest.slice(0,tag.index);hidden=tag[0]==='<!--'?'comment':tag[1].toLowerCase();count(hidden==='comment'?'comments':'hidden HTML');rest=rest.slice(tag.index+tag[0].length);
+   const tag=rest.match(/(?<!\\)(\x60+)[^\n]*?\1(?!\x60)|<!--|<(script|style|template)\b[^>]*>/i);if(!tag){out+=rest;break}
+   // Inline code is literal; HTML examples inside it are not hidden tags.
+   if(tag[1]){out+=rest.slice(0,tag.index+tag[0].length);rest=rest.slice(tag.index+tag[0].length);continue}
+   out+=rest.slice(0,tag.index);hidden=tag[0]==='<!--'?'comment':tag[2].toLowerCase();count(hidden==='comment'?'comments':'hidden HTML');rest=rest.slice(tag.index+tag[0].length);
   }
   sections[i]=out;
  }
@@ -83,21 +91,22 @@ function prepare(input,options={}){
  function inline(raw,depth=0){
   if(depth>8)return raw;const slots=[];const hold=x=>'\uE000'+(slots.push(x)-1)+'\uE001';
   let s=raw;
+  // Shield code before interpreting formulas or formatting.
+  s=s.replace(/(?<!\\)(\x60+)([\s\S]*?)\1(?!\x60)/g,(_,ticks,x)=>{count('inline code');return hold(codeSpeech(x.trim()))});
   // Math delimiters must be recognized before escaping literal punctuation.
   s=s.replace(/\\\((.*?)\\\)/g,(_,x)=>{count('math');return hold(o.math==='skip'?' equation omitted ':mathSpeech(x))});
   s=s.replace(/\\([\\\x60*{}\[\]()#+.!_~|<>$-])/g,(_,x)=>hold(x));
-  s=s.replace(/(\x60+)([\s\S]*?)\1(?!\x60)/g,(_,ticks,x)=>{count('inline code');return hold(codeSpeech(x.trim()))});
   s=s.replace(/(?<!\$)\$(?!\$|\s)([^$\n]+?)(?<!\s)\$(?![\d$])/g,(_,x)=>{count('math');return hold(o.math==='skip'?' equation omitted ':mathSpeech(x))});
   const link=(label,dest,image)=>{count(image?'images':'links');const spoken=inline(label,depth+1).trim();
    if(image)return o.images==='skip'?'':(spoken?'Image: '+spoken+'.':'Image.');
    const u=o.links==='label'?'':urlSpeech(dest,o.links);
-   return spoken?(spoken+(u?', '+u:'')):urlSpeech(dest,o.links)};
+   return spoken?(spoken+(u?', '+u:'')):urlSpeech(dest,o.links==='label'?'host':o.links)};
   s=s.replace(/(!?)\[([^\]\n]*)\]\(\s*(<[^>\n]+>|(?:[^()\s]|\([^()\n]*\))*)(?:\s+["'][^"'\n]*["'])?\s*\)/g,(_,im,label,dest)=>hold(link(label,dest.replace(/^<|>$/g,''),!!im)));
   s=s.replace(/(!?)\[([^\]\n]+)\](?:\[([^\]\n]*)\])?/g,(all,im,label,id)=>{
    if(label.startsWith('^')&&!im&&id===undefined){const key=label.slice(1);if(footnotes.has(key)){usedNotes.add(key);count('footnotes');return ''}return all}
    const dest=refs.get((id||label).toLowerCase());return dest!==undefined?hold(link(label,dest,!!im)):all});
-  s=s.replace(/<((?:https?:\/\/|mailto:)[^>\s]+)>/gi,(_,u)=>{count('links');return hold(u.startsWith('mailto:')?u.slice(7).replace('@',' at '):urlSpeech(u,o.links))});
-  s=s.replace(/(?:https?:\/\/|www\.)[^\s<>\uE000\uE001]+/gi,u=>{count('links');const trail=u.match(/[.,!?;:)]+$/)?.[0]||'';return hold(urlSpeech(u.slice(0,u.length-trail.length),o.links))+trail});
+  s=s.replace(/<((?:https?:\/\/|mailto:)[^>\s]+)>/gi,(_,u)=>{count('links');return hold(u.startsWith('mailto:')?u.slice(7).replace('@',' at '):urlSpeech(u,o.links==='label'?'host':o.links))});
+  s=s.replace(/(?:https?:\/\/|www\.)[^\s<>\uE000\uE001]+/gi,u=>{count('links');const trail=u.match(/[.,!?;:)]+$/)?.[0]||'';return hold(urlSpeech(u.slice(0,u.length-trail.length),o.links==='label'?'host':o.links))+trail});
   s=s.replace(/<img\b[^>]*>/gi,tag=>{count('images');const alt=tag.match(/\balt\s*=\s*["']([^"']*)["']/i)?.[1];return hold(o.images==='skip'?'':alt?'Image: '+decode(alt)+'.':'Image.')});
   s=s.replace(/<\/?(?:br|p|div|li|h[1-6]|tr|blockquote)\b[^>]*>/gi,' ').replace(/<\/?[A-Za-z][\w:-]*(?:\s[^<>]*)?\s*\/?>/g,'');
   s=s.replace(/~~(?=\S)(.+?\S|\S)~~/g,(_,x)=>{count('strikethrough');return o.strikes==='read'?x:''});
