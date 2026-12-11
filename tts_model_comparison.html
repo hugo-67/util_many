@@ -4,7 +4,8 @@ Programmer Reference Summary — Browser TTS Model Comparison
 Markdown reader: import/drop .md/.markdown/.txt or type/paste in the editor.
 Local speech normalization and chunking in tts_markdown_speech.js; plain text
 mode bypasses normalization. Preview is text-only. Speech uses a serialized
-model producer and Web Audio clock scheduling, with ~20s lookahead, bounded
+model producer and Web Audio clock scheduling, with selectable startup
+buffering (0/4/10s), ~20s lookahead, bounded
 WAV export (10 min / 32 MiB), cancel-safe Pocket request IDs and native speech chunks.
 Pause suspends playback and stops requesting new chunks; one inference may
 finish in flight. No model is downloaded until selected. Keep the tab active.
@@ -87,9 +88,9 @@ Source references and reproduction notes appear in the About panel.
 <div><label for="mdTechnical">Technical speech</label><select id="mdTechnical"><option value="on">Expand common symbols, units and acronyms</option><option value="off">Keep ordinary text unchanged</option></select></div></div>
 <p class="small">Headings, lists, tasks, emphasis, links, image captions, tables, quotes, front matter, footnotes, HTML, code and basic math are handled locally. Complex nested Markdown and LaTeX are best-effort.</p>
 <div class="row"><button id="previewSpeech" type="button">Preview spoken text</button><button id="copySpeech" type="button" disabled>Copy spoken text</button></div><div id="previewInfo" class="doc-status"></div><pre id="speechPreview" class="md-preview" hidden></pre></details>
-<div class="row" style="margin-top:10px"><label><input type="checkbox" id="keepWav" checked> Retain WAV for export (up to 10 minutes / 32 MiB)</label></div>
+<div class="selectpair" style="margin-top:10px"><div><label for="bufferMode">Startup buffering (neural engines)</label><select id="bufferMode"><option value="fast">Fast start — first available audio</option><option value="balanced" selected>Balanced — 4 seconds</option><option value="smooth">Smooth — 10 seconds</option></select><p class="small">More buffering helps slower phones. Native browser speech queues two utterances automatically.</p></div><div><label><input type="checkbox" id="keepWav" checked> Retain WAV for export (up to 10 minutes / 32 MiB)</label><p class="small">Turn off to minimize memory during long readings.</p></div></div>
 <div class="controls"><button id="play" type="button" class="primary" disabled>▶ Play</button><button id="pause" type="button" disabled>⏸ Pause</button><button id="resume" type="button" disabled>⏵ Resume</button><button id="stop" type="button" class="danger" disabled>■ Stop</button><button id="download" type="button" disabled>↓ WAV</button></div>
-<div id="readProgress" class="readprogress" aria-live="polite">No reading in progress.</div><p class="small">Model and voice changes still announce their names. Play reads the document in small, sentence-aware chunks; upcoming audio is generated while current audio plays. Pause stops playback and further chunk requests (one active inference may finish). Very slow devices may still need to buffer. File import never starts playback automatically.</p>
+<div id="readProgress" class="readprogress" aria-live="polite">No reading in progress.</div><p class="small">Model and voice changes still announce their names. Play reads the document in small, sentence-aware chunks; upcoming audio is generated while current audio plays. Pause stops playback and further chunk requests (one active inference may finish). Very slow devices may still need to buffer. File import never starts playback automatically. Edits and speed changes apply to the next reading.</p>
 </div>
 </section>
 <aside aria-label="Diagnostics and help">
@@ -156,7 +157,7 @@ function joinPCM(parts){const len=parts.reduce((n,p)=>n+p.length,0);const a=new 
 function setGenerated(blob){if(session.objectUrl){URL.revokeObjectURL(session.objectUrl);session.objectUrl=null}session.generated=blob;if(blob instanceof Blob)session.objectUrl=URL.createObjectURL(blob);updateControls()}
 function clearPlayback(){
  const job=activeRead;activeRead=null;
- if(job){job.canceled=true;for(const src of job.sources){try{src.stop()}catch{}}job.sources.clear()}
+ if(job){job.canceled=true;for(const src of job.sources){try{src.stop()}catch{}}job.sources.clear();job.pending=[];job.pcm=[]}
  for(const finish of nativeWaiters)finish();nativeWaiters.clear();
  if(audioFinish){const finish=audioFinish;audioFinish=null;finish()}
  audioEl.pause();audioEl.removeAttribute('src');audioEl.load();
@@ -295,7 +296,7 @@ const sleep=ms=>new Promise(r=>setTimeout(r,ms));
 const current=job=>activeRead===job&&!job.canceled&&job.version===session.version;
 function docProgress(job,extra=''){
  if(!current(job))return;
- const ahead=job.backend.kind==='browser'?0:Math.max(0,job.next-(audioCtx?.currentTime||0));
+ const ahead=job.backend.kind==='browser'?0:Math.max(0,job.next-(audioCtx?.currentTime||0))+job.pendingSeconds;
  $('readProgress').textContent='Prepared '+job.prepared+'/'+job.chunks.length+' chunks · '+(job.backend.kind==='browser'?'native speech':ahead.toFixed(1)+' s buffered · '+job.underruns+' buffer gaps')+(extra?' · '+extra:'');
 }
 function retainPCM(job,buffer,rate){
@@ -327,9 +328,21 @@ function scheduleBuffer(job,buffer,pcm=null){
  }
  retainPCM(job,pcm,buffer.sampleRate);docProgress(job);
 }
+function flushStartup(job){
+ if(!current(job))return;
+ const pending=job.pending;job.pending=[];job.pendingSeconds=0;
+ for(const item of pending)scheduleBuffer(job,item.buffer,item.pcm);
+}
+function queueAudio(job,buffer,pcm=null){
+ if(!current(job))return;
+ if(!job.started&&job.startupGoal>0){
+  job.pending.push({buffer,pcm});job.pendingSeconds+=buffer.duration/job.playbackRate;
+  if(job.pendingSeconds>=job.startupGoal)flushStartup(job);else docProgress(job,'prebuffering');
+ }else scheduleBuffer(job,buffer,pcm);
+}
 function pocketPCM(job,data,rate){
  if(!current(job)||job.audioError)return;
- try{const pcm=data instanceof Float32Array?data:new Float32Array(data);if(!pcm.length)return;const b=audioCtx.createBuffer(1,pcm.length,rate);b.copyToChannel(pcm,0);scheduleBuffer(job,b,pcm)}
+ try{const pcm=data instanceof Float32Array?data:new Float32Array(data);if(!pcm.length)return;const b=audioCtx.createBuffer(1,pcm.length,rate);b.copyToChannel(pcm,0);queueAudio(job,b,pcm)}
  catch(e){job.audioError=e;job.backend.stop()}
 }
 async function waitRoom(job,drain=false){
@@ -363,6 +376,7 @@ async function speakText(text,announce=false){
  stopPlayback();setGenerated(null);
  const job={version,backend,voice,rate:Number($('speed').value)||1,playbackRate:1,chunks:parts,prepared:0,began:performance.now(),next:0,started:false,canceled:false,sources:new Set(),pcm:[],retain:backend.kind!=='browser'&&(announce||$('keepWav').checked),exportRate:0,exportBytes:0,exportLimited:false,duration:0,genMs:0,underruns:0};
  job.playbackRate=backend.kind==='pocket'||id==='piper'?job.rate:1;
+ job.startupGoal=announce?0:({fast:0,balanced:4,smooth:10}[$('bufferMode').value]??4);job.pending=[];job.pendingSeconds=0;
  activeRead=job;session.speaking=true;session.busy=true;session.paused=false;updateControls();
  try{
   status((announce?'Announcing':'Reading')+' · '+LABELS[id]);docProgress(job);
@@ -391,19 +405,21 @@ async function speakText(text,announce=false){
     job.genMs+=performance.now()-at;
     if(backend.kind!=='pocket'){
      const decoded=await audioCtx.decodeAudioData(await fileBlob(result).arrayBuffer());
-     if(!current(job))return;scheduleBuffer(job,decoded);
+     if(!current(job))return;queueAudio(job,decoded);
     }
     job.prepared++;metric('generateMs',fmtMs(job.genMs));metric('duration',job.duration.toFixed(2)+' s');
     metric('rtf',job.duration?(job.genMs/1000/job.duration).toFixed(2)+'×':'—');docProgress(job);
     if(job.started){session.busy=false;updateControls()}
    }
+   // Short passages may finish before reaching the startup target.
+   flushStartup(job);
    if(job.retain&&job.pcm.length){
     const header=new ArrayBuffer(44),v=new DataView(header);
     const word=(at,x)=>{for(let i=0;i<x.length;i++)v.setUint8(at+i,x.charCodeAt(i))};
     word(0,'RIFF');v.setUint32(4,36+job.exportBytes,true);word(8,'WAVE');word(12,'fmt ');v.setUint32(16,16,true);v.setUint16(20,1,true);v.setUint16(22,1,true);v.setUint32(24,job.exportRate,true);v.setUint32(28,job.exportRate*2,true);v.setUint16(32,2,true);v.setUint16(34,16,true);word(36,'data');v.setUint32(40,job.exportBytes,true);
     setGenerated(new Blob([header,...job.pcm],{type:'audio/wav'}));
    }
-   job.pcm=[];status('All chunks generated. Playing buffered audio…');
+   job.pcm=[];metric('duration',job.duration.toFixed(2)+' s');metric('rtf',job.duration?(job.genMs/1000/job.duration).toFixed(2)+'×':'—');status('All chunks generated. Playing buffered audio…');
    await waitRoom(job,true);
   }
   if(current(job)){docProgress(job,job.exportLimited?'WAV export omitted (memory limit)':'finished');status('Finished · '+LABELS[id]+(job.underruns?' · '+job.underruns+' buffer gaps':''));}
