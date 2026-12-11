@@ -193,16 +193,21 @@ function gauss(n, std) {
 const maxFrames = tokens => Math.ceil((tokens / bundle.max_gen.tokens_per_second + bundle.max_gen.padding_seconds) * bundle.frame_rate);
 const tick = () => new Promise(r => setTimeout(r, 0));
 
+// Serialize requests and tag packets so canceled work cannot leak into a later document.
+let activeRequest = null, generationQueue = Promise.resolve();
+const canceledRequests = new Set();
 function sendAudio(pcm, metrics) {
-    if (audioPort) { audioPort.postMessage({ type: "audio", data: pcm }, [pcm.buffer]); postMessage({ type: "audio_chunk_meta", metrics }); }
-    else postMessage({ type: "audio_chunk", data: pcm, metrics }, [pcm.buffer]);
+    if (!generating) return;
+    if (audioPort) { audioPort.postMessage({ type: "audio", data: pcm }, [pcm.buffer]); postMessage({ type: "audio_chunk_meta", metrics, requestId: activeRequest }); }
+    else postMessage({ type: "audio_chunk", data: pcm, metrics, requestId: activeRequest }, [pcm.buffer]);
 }
 
-async function generate(text, voiceName) {
+async function generate(text, voiceName, requestId) {
+    activeRequest = requestId;
     generating = true;
     status("Generating...", "running");
     audioPort?.postMessage({ type: "reset" });
-    postMessage({ type: "generation_started", data: { time: performance.now(), sourceSampleRate: bundle.sample_rate } });
+    postMessage({ type: "generation_started", requestId, data: { time: performance.now(), sourceSampleRate: bundle.sample_rate } });
     const t0 = performance.now(); let firstAudioAt = null, frames = 0, work = 0;
     try {
         const prepared = prepare(text); if (!prepared) throw new Error("No text to generate");
@@ -256,13 +261,14 @@ async function generate(text, voiceName) {
             if (generating && decoded < latents.length) await decode(latents.length - decoded, c === parts.length - 1);
         }
         const audioSec = frames * bundle.frame_size / bundle.sample_rate, rtfx = work ? audioSec / (work / 1000) : 0;
-        postMessage({ type: "generation_metrics", metrics: { rtfx, genTime: work / 1000, totalTime: (performance.now() - t0) / 1000, audioDuration: audioSec, firstAudioMs: firstAudioAt == null ? null : firstAudioAt - t0 } });
+        postMessage({ type: "generation_metrics", requestId, metrics: { rtfx, genTime: work / 1000, totalTime: (performance.now() - t0) / 1000, audioDuration: audioSec, firstAudioMs: firstAudioAt == null ? null : firstAudioAt - t0 } });
     } catch (err) {
         console.error("[tts18] generation", err);
-        postMessage({ type: "error", error: String(err?.message || err) });
+        postMessage({ type: "error", requestId, error: String(err?.message || err) });
     } finally {
-        if (generating) { audioPort?.postMessage({ type: "stream-ended" }); postMessage({ type: "stream_ended" }); status("Finished", "idle"); }
-        generating = false;
+        if (generating) { audioPort?.postMessage({ type: "stream-ended" }); status("Finished", "idle"); }
+        postMessage({ type: "stream_ended", requestId, canceled: !generating });
+        canceledRequests.delete(requestId); activeRequest = null; generating = false;
     }
 }
 
@@ -310,7 +316,12 @@ self.onmessage = async e => {
     try {
         if (type === "load") { if (data?.modelBase) { const u = new URL(data.modelBase); if (u.protocol !== "https:" || u.username || u.password || !u.pathname.endsWith("/")) throw new Error("Invalid model base URL"); BASE = u.href; } return await load(); }
         if (type === "set_audio_port") { audioPort = e.ports?.[0] || null; return; }
-        if (type === "stop") { generating = false; status("Stopped", "idle"); return; }
+        if (type === "stop") {
+            const id = data?.requestId;
+            if (id == null || id === activeRequest) generating = false;
+            if (id != null && id !== activeRequest) canceledRequests.add(id);
+            status("Stopped", "idle"); return;
+        }
         if (type === "set_language") { postMessage({ type: "voices_loaded", voices: bundle?.predefined_voices || [], defaultVoice: currentVoice, language: "english" }); return; }
         if (!ready) return postMessage({ type: "error", error: "Models are not loaded yet." });
         if (type === "encode_voice") {
@@ -335,7 +346,14 @@ self.onmessage = async e => {
         }
         if (type === "delete_voice") { customAudio.delete(data.voiceId); customStates.delete(data.voiceId); return; }
         if (type === "set_voice") { await voiceFor(data.voiceName); currentVoice = data.voiceName; postMessage({ type: "voice_set", voiceName: currentVoice }); status("Ready", "idle"); return; }
-        if (type === "generate") { if (!generating) await generate(data.text, data.voice || currentVoice); }
+        if (type === "generate") {
+            const id = data.requestId ?? null;
+            generationQueue = generationQueue.catch(()=>{}).then(async()=>{
+                if (canceledRequests.delete(id)) { postMessage({type:"stream_ended",requestId:id,canceled:true}); return; }
+                await generate(data.text, data.voice || currentVoice,id);
+            });
+            return;
+        }
     } catch (err) {
         console.error("[tts18]", err);
         postMessage({ type: "error", error: String(err?.message || err) });
