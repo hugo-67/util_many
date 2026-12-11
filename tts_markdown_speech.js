@@ -22,11 +22,16 @@ function technical(s){
  .replace(/(\d)\s*×\s*(?=\d)/g,'$1 times ').replace(/(\d)×/g,'$1 times')
  .replace(/(<=|>=|!=|==|≤|≥|≠|±|≈|→|←|⇒|÷|×)/g,x=>' '+({'<=':'less than or equal to','>=':'greater than or equal to','!=':'not equal to','==':'equals','≤':'less than or equal to','≥':'greater than or equal to','≠':'not equal to','±':'plus or minus','≈':'approximately','→':'to','←':'from','⇒':'implies','÷':'divided by','×':'times'}[x])+' ')
  .replace(/(\d)\s*([<>])\s*(?=\d)/g,(_,n,op)=>n+(op==='<'?' less than ':' greater than '))
- .replace(/\b(\d+)\s*[-–]\s*(?=\d+\b)/g,'$1 to ');
+ .replace(/\b(\d{4})-(\d{2})-(\d{2})\b/g,(_,y,m,d)=>{const month=['January','February','March','April','May','June','July','August','September','October','November','December'][Number(m)-1];return month&&Number(d)>=1&&Number(d)<=31?month+' '+Number(d)+', '+y:y+' dash '+m+' dash '+d})
+ .replace(/\b(\d+)(?:\s+[-–]\s+|–)(?=\d+\b)/g,'$1 to ')
+ .replace(/\be\.g\./gi,'for example').replace(/\bi\.e\./gi,'that is').replace(/\bvs\./gi,'versus')
+ .replace(/\b(\d{1,3}(?:,\d{3})*(?:\.\d+)?)\s*°\s*([CF])\b/g,(_,n,u)=>n+' degrees '+(u==='C'?'Celsius':'Fahrenheit'))
+ .replace(/\b(\d+(?:\.\d+)?)°/g,'$1 degrees')
+ .replace(/\b([\d.]+)\s*(km\/h|m\/s)\b/g,(_,n,u)=>n+' '+(u==='km/h'?'kilometers per hour':'meters per second'));
 }
 function codeSpeech(s){
  return s.replace(/([a-z0-9])([A-Z])/g,'$1 $2')
- .replace(/(--)(?=[a-z])/gi,' double dash ')
+ .replace(/(^|\s)--(?=[a-z])/gi,'$1 double dash ').replace(/(^|\s)-(?=[a-z])/gi,'$1 dash ')
  .replace(/(===|!==|==|!=|<=|>=|=>|&&|\|\||[\\/_.=<>+*#@$%|~^:;{}[\]()])/g,x=>' '+({'===':'strictly equals','!==':'strictly not equal','==':'equals','!=':'not equal','<=':'less than or equal to','>=':'greater than or equal to','=>':'arrow','&&':'and','||':'or','\\':'backslash','/':'slash','_':'underscore','.':'dot','=':'equals','<':'less than','>':'greater than','+':'plus','*':'star','#':'hash','@':'at','$':'dollar','%':'percent','|':'pipe','~':'tilde','^':'caret',':':'colon',';':'semicolon','{':'open brace','}':'close brace','[':'open bracket',']':'close bracket','(':'open parenthesis',')':'close parenthesis'}[x]||x)+' ')
  .replace(/(?<=\w)-(?=\w)/g,' dash ');
 }
@@ -45,8 +50,23 @@ function prepare(input,options={}){
  const o={...defaults,...options}, counts={}, blocks=[], refs=new Map(), footnotes=new Map(), usedNotes=new Set();
  const count=k=>counts[k]=(counts[k]||0)+1;
  let source=String(input??'').replace(/^\uFEFF/,'').replace(/\r\n?/g,'\n');
- source=source.replace(/<!--[\s\S]*?(?:-->|$)/g,()=>{count('comments');return '\n'});
- source=source.replace(/<(script|style|template)\b[^>]*>[\s\S]*?(?:<\/\1\s*>|$)/gi,()=>{count('hidden HTML');return '\n'});
+ // Remove non-spoken HTML/comments only outside code fences. Fenced code
+ // can itself contain HTML examples and must remain intact in Read-code mode.
+ const sections=source.split('\n');let inFence=null,hidden=null;
+ for(let i=0;i<sections.length;i++){
+  let line=sections[i];const f=line.match(/^\s{0,3}(\x60{3,}|~{3,})/);
+  if(!hidden&&f){if(!inFence)inFence=f[1];else if(f[1][0]===inFence[0]&&f[1].length>=inFence.length)inFence=null;continue}
+  if(inFence||/^(?: {4}|\t)\S/.test(line))continue;
+  let out='',rest=line;
+  while(rest){
+   if(hidden){const end=hidden==='comment'?rest.indexOf('-->'):rest.search(new RegExp('</'+hidden+'\\s*>','i'));
+    if(end<0){rest='';break}const close=hidden==='comment'?3:rest.slice(end).indexOf('>')+1;rest=rest.slice(end+close);hidden=null;continue}
+   const tag=rest.match(/<!--|<(script|style|template)\b[^>]*>/i);if(!tag){out+=rest;break}
+   out+=rest.slice(0,tag.index);hidden=tag[0]==='<!--'?'comment':tag[1].toLowerCase();count(hidden==='comment'?'comments':'hidden HTML');rest=rest.slice(tag.index+tag[0].length);
+  }
+  sections[i]=out;
+ }
+ source=sections.join('\n');
  const lines=source.split('\n');let start=0;
  if(lines[0]==='---'){const end=lines.findIndex((s,i)=>i>0&&/^(---|\.\.\.)\s*$/.test(s));if(end>0&&lines.slice(1,end).some(s=>/^[\w-]+\s*:/.test(s))){start=end+1;count('front matter')}}
  // Index reference definitions outside fenced blocks, including footnotes.
@@ -62,9 +82,12 @@ function prepare(input,options={}){
  }
  function inline(raw,depth=0){
   if(depth>8)return raw;const slots=[];const hold=x=>'\uE000'+(slots.push(x)-1)+'\uE001';
-  let s=raw.replace(/\\([\\\x60*{}\[\]()#+.!_~|<>$-])/g,(_,x)=>hold(x));
+  let s=raw;
+  // Math delimiters must be recognized before escaping literal punctuation.
+  s=s.replace(/\\\((.*?)\\\)/g,(_,x)=>{count('math');return hold(o.math==='skip'?' equation omitted ':mathSpeech(x))});
+  s=s.replace(/\\([\\\x60*{}\[\]()#+.!_~|<>$-])/g,(_,x)=>hold(x));
   s=s.replace(/(\x60+)([\s\S]*?)\1(?!\x60)/g,(_,ticks,x)=>{count('inline code');return hold(codeSpeech(x.trim()))});
-  s=s.replace(/\\\((.*?)\\\)|(?<!\$)\$(?!\$|\s)([^$\n]+?)(?<!\s)\$(?![\d$])/g,(_,a,b)=>{count('math');return hold(o.math==='skip'?' equation omitted ':mathSpeech(a??b))});
+  s=s.replace(/(?<!\$)\$(?!\$|\s)([^$\n]+?)(?<!\s)\$(?![\d$])/g,(_,x)=>{count('math');return hold(o.math==='skip'?' equation omitted ':mathSpeech(x))});
   const link=(label,dest,image)=>{count(image?'images':'links');const spoken=inline(label,depth+1).trim();
    if(image)return o.images==='skip'?'':(spoken?'Image: '+spoken+'.':'Image.');
    const u=o.links==='label'?'':urlSpeech(dest,o.links);
@@ -92,11 +115,17 @@ function prepare(input,options={}){
  const add=(s,kind='paragraph')=>{const v=s.trim();if(v)blocks.push({kind,text:sentence(v)})};
  let paragraph=[];
  const flush=()=>{if(paragraph.length){add(inline(paragraph.join(' ')));paragraph=[]}};
- const splitCells=l=>l.trim().replace(/^\||\|$/g,'').split(/(?<!\\)\|/).map(x=>inline(x.trim()));
+ const splitCells=l=>{
+  const body=l.trim().replace(/^\||(?<!\\)\|$/g,'');let cells=[],cell='',ticks=0;
+  for(let i=0;i<body.length;i++){const c=body[i];if(c==='\\'&&i+1<body.length){cell+=c+body[++i];continue}
+   if(c==='\x60'){let n=1;while(body[i+n]==='\x60')n++;if(!ticks)ticks=n;else if(ticks===n)ticks=0;cell+=c.repeat(n);i+=n-1;continue}
+   if(c==='|'&&!ticks){cells.push(cell);cell=''}else cell+=c}
+  cells.push(cell);return cells.map(x=>inline(x.trim()));
+ };
  const tableRule=l=>/^\s*\|?\s*:?-{3,}:?\s*(?:\|\s*:?-{3,}:?\s*)+\|?\s*$/.test(l||'');
  function blockCode(body,lang){count('code blocks');if(o.code==='skip')return;
   const label=(lang||'').replace(/[^a-z0-9+#.-]/gi,'').slice(0,32);
-  add('Code block'+(label?', '+label:'')+'. '+(o.code==='read'?'':'Omitted, '+body.length+' lines.'),'code');
+  add('Code block'+(label?', '+label:'')+'. '+(o.code==='read'?'':'Omitted, '+body.length+(body.length===1?' line.':' lines.')),'code');
   if(o.code==='read')for(const l of body)if(l.trim())add(codeSpeech(l),'code');
  }
  for(let i=start;i<lines.length;i++){
