@@ -194,7 +194,7 @@ const maxFrames = tokens => Math.ceil((tokens / bundle.max_gen.tokens_per_second
 const tick = () => new Promise(r => setTimeout(r, 0));
 
 // Serialize requests and tag packets so canceled work cannot leak into a later document.
-let activeRequest = null, generationQueue = Promise.resolve();
+let activeRequest = null, generationQueue = Promise.resolve(), lastCompletedRequest = 0;
 const canceledRequests = new Set();
 function sendAudio(pcm, metrics) {
     if (!generating) return;
@@ -268,7 +268,7 @@ async function generate(text, voiceName, requestId) {
     } finally {
         if (generating) { audioPort?.postMessage({ type: "stream-ended" }); status("Finished", "idle"); }
         postMessage({ type: "stream_ended", requestId, canceled: !generating });
-        canceledRequests.delete(requestId); activeRequest = null; generating = false;
+        canceledRequests.delete(requestId); if(typeof requestId==='number')lastCompletedRequest=Math.max(lastCompletedRequest,requestId); activeRequest = null; generating = false;
     }
 }
 
@@ -319,7 +319,7 @@ self.onmessage = async e => {
         if (type === "stop") {
             const id = data?.requestId;
             if (id == null || id === activeRequest) generating = false;
-            if (id != null && id !== activeRequest) canceledRequests.add(id);
+            if (id != null && id !== activeRequest && id>lastCompletedRequest) canceledRequests.add(id);
             status("Stopped", "idle"); return;
         }
         if (type === "set_language") { postMessage({ type: "voices_loaded", voices: bundle?.predefined_voices || [], defaultVoice: currentVoice, language: "english" }); return; }
@@ -349,7 +349,7 @@ self.onmessage = async e => {
         if (type === "generate") {
             const id = data.requestId ?? null;
             generationQueue = generationQueue.catch(()=>{}).then(async()=>{
-                if (canceledRequests.delete(id)) { postMessage({type:"stream_ended",requestId:id,canceled:true}); return; }
+                if (canceledRequests.delete(id)) { lastCompletedRequest=Math.max(lastCompletedRequest,id);postMessage({type:"stream_ended",requestId:id,canceled:true}); return; }
                 await generate(data.text, data.voice || currentVoice,id);
             });
             return;
