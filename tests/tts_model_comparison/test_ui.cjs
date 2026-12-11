@@ -16,7 +16,7 @@ class El{
  constructor(id){Object.assign(this,{id,value:'',textContent:'',className:'',disabled:false,hidden:false,checked:false,options:[],style:{},handlers:{},children:[],scrollHeight:0,scrollTop:0})}
  addEventListener(t,fn){(this.handlers[t]??=[]).push(fn)}
  fire(t,props={}){for(const fn of this.handlers[t]||[])fn({target:this,preventDefault(){},...props})}
- replaceChildren(...children){this.children=children;this.options=children;this.value=children[0]?.value||''}
+ replaceChildren(...children){this.children=[...children];this.options=[...children];this.value=children[0]?.value||''}
  append(...children){this.children.push(...children);this.options.push(...children);if(!this.value)this.value=children[0]?.value||''}
  removeAttribute(name){this[name]=''}
  get selectedOptions(){return this.options.filter(x=>x.value===this.value)}
@@ -60,7 +60,7 @@ const finished=()=>!state().session.speaking&&!state().session.busy;
  assert.equal(requested.length,0);assert.equal(workers.length,0);
  await select('browser');assert.ok(spoken.some(t=>t.includes('Browser native TTS')));
  el('voice').value='uk';el('voice').fire('change');await until(()=>!state().session.voiceLoading&&finished(),'voice preview');assert.ok(spoken.some(t=>t.includes('British')));
- el('play').onclick();await until(finished,'plain sample');assert.ok(spoken.some(t=>t.includes('A local TTS smoke test')));
+ el('play').onclick();await until(finished,'plain sample');assert.ok(spoken.some(t=>t.includes('A local T T S smoke test')));
  const imported='# Heading\n\n**Useful** content.\n\n- [x] Complete.';
  el('markdownFile').files=[{name:'demo.md',size:100,text:async()=>imported}];el('markdownFile').fire('change');await until(()=>el('text').value===imported,'file import');assert.equal(el('inputMode').value,'markdown');
  el('previewSpeech').onclick();assert.ok(el('speechPreview').textContent.includes('Completed: Complete'));assert.ok(!el('speechPreview').textContent.includes('**'));await el('copySpeech').onclick();assert.ok(clipboard[0].includes('Useful content'));
