@@ -11,7 +11,7 @@ assert.ok(code&&code.length>10000);assert.match(html,/Programmer Reference Summa
 for(const name of ['browser','kitten','pocket7','pocket18','kokoro','piper','espeak'])assert.ok(html.includes('value="'+name+'"'));
 const sleep=ms=>new Promise(r=>setTimeout(r,ms));
 async function until(fn,label,ms=2500){const deadline=Date.now()+ms;while(!fn()){if(Date.now()>deadline)throw Error('Timeout: '+label);await sleep(5)}}
-const elements=new Map(),spoken=[],requested=[],workers=[],scheduled=[],gen=[],mediaStarts=[];
+const elements=new Map(),spoken=[],requested=[],workers=[],docWorkers=[],scheduled=[],gen=[],mediaStarts=[];
 class El{
  constructor(id){Object.assign(this,{id,value:'',textContent:'',className:'',disabled:false,hidden:false,checked:false,options:[],style:{},handlers:{},children:[],scrollHeight:0,scrollTop:0})}
  addEventListener(t,fn){(this.handlers[t]??=[]).push(fn)}
@@ -42,9 +42,9 @@ class FakeAudioContext{
 let generating=0,maxConcurrent=0,delay=6,pocketWorks=false;
 const kitten={KittenTTS:{async create(){return {async generate(text,opts){const item={text,voice:opts.voice,begin:Date.now()};gen.push(item);generating++;maxConcurrent=Math.max(maxConcurrent,generating);await sleep(delay);generating--;item.end=Date.now();return{wavData:()=>new Uint8Array(44)}},dispose(){}}}}};
 class Worker{
- constructor(url,options){this.url=url;this.options=options;this.messages=[];this.dead=false;workers.push(this)}
+ constructor(url,options){this.url=url;this.options=options;this.messages=[];this.dead=false;(url.includes('markdown_prepare')?docWorkers:workers).push(this)}
  send(data){if(!this.dead)this.onmessage?.({data})}
- postMessage(m){this.messages.push(m);if(m.type==='load'){setTimeout(()=>{if(!pocketWorks)this.send({type:'error',error:'Pocket mock model unavailable'});else{this.send({type:'voices_loaded',voices:['alba','jean'],defaultVoice:'alba'});this.send({type:'bundle_loaded',sampleRate:24000});this.send({type:'loaded'})}},1)}
+ postMessage(m){this.messages.push(m);if(this.url.includes('markdown_prepare')){setTimeout(()=>this.send({result:MarkdownSpeech.prepare(m.text,m.options)}),1);return}if(m.type==='load'){setTimeout(()=>{if(!pocketWorks)this.send({type:'error',error:'Pocket mock model unavailable'});else{this.send({type:'voices_loaded',voices:['alba','jean'],defaultVoice:'alba'});this.send({type:'bundle_loaded',sampleRate:24000});this.send({type:'loaded'})}},1)}
  if(m.type==='generate'){const id=m.data.requestId;setTimeout(()=>this.send({type:'audio_chunk',requestId:id,data:new Float32Array(1200)}),3);setTimeout(()=>this.send({type:'stream_ended',requestId:id}),5)}
  if(m.type==='stop'){const id=m.data.requestId;setTimeout(()=>this.send({type:'audio_chunk',requestId:id,data:new Float32Array(1200)}),8);setTimeout(()=>this.send({type:'stream_ended',requestId:id,canceled:true}),9)}
  }
@@ -84,6 +84,16 @@ const finished=()=>!state().session.speaking&&!state().session.busy;
  await until(()=>state().activeRead?.pending.length>0,'initial prebuffer');
  assert.equal(scheduled.length,pre,'No playback before the selected initial buffer');
  await until(finished,'short prebuffered document');assert.ok(scheduled.length>pre);assert.equal(state().session.generated,null);
+ // Deliberately starve streaming: after the initial gap, the reader must
+ // collect a reserve rather than restarting a tiny fragment every chunk.
+ el('bufferMode').value='fast';el('keepWav').checked=false;delay=190;
+ const starveSchedule=scheduled.length;
+ el('text').value=('A sentence deliberately testing slow synthesis and rebuffering. ').repeat(19);el('play').onclick();
+ await until(finished,'slow stream recovery',7000);
+ const starved=scheduled.slice(starveSchedule);assert.ok(starved.length>3);
+ let gaps=0;for(let i=1;i<starved.length;i++)if(starved[i].at-starved[i-1].end>.025)gaps++;
+ assert.equal(gaps,1,'Recover once, instead of producing a pause after every chunk');
+ assert.match(el('readProgress').textContent,/1 buffer gaps/);
  // Full mode must not start playback until all chunks have been generated,
  // even if synthesis is much slower than the mock audio duration.
  el('bufferMode').value='full';el('keepWav').checked=true;delay=140;
@@ -100,5 +110,13 @@ const finished=()=>!state().session.speaking&&!state().session.busy;
  pocketWorks=true;await select('pocket18');const worker=workers[workers.length-1];assert.ok(worker.messages.some(m=>m.type==='generate'&&m.data.requestId));
  const p0=scheduled.length;el('text').value='Streamed local speech.';el('play').onclick();await until(finished,'Pocket streaming');assert.equal(scheduled.length,p0+1);
  el('text').value='Stopped Pocket document';el('play').onclick();await until(()=>worker.messages.filter(m=>m.type==='generate').length>=3,'Pocket generation started');el('stop').onclick();const count=scheduled.length;el('text').value='Replacement Pocket document';el('play').onclick();await until(finished,'Pocket restart after cancellation');await sleep(30);assert.equal(scheduled.length,count+1,'Only the replacement request may schedule new audio');
+ // Long Markdown uses the preparation worker and caches its result; no model
+ // work is required merely to import or preview the document.
+ const large='# Long upload\n\n'+('This is a paragraph with **bold** words.\n\n').repeat(1000);
+ const oldGen=gen.length;
+ el('markdownFile').files=[{name:'long.md',size:large.length,text:async()=>large}];el('markdownFile').fire('change');
+ await until(()=>el('text').value===large,'large Markdown import');
+ await el('previewSpeech').onclick();assert.ok(el('speechPreview').textContent.includes('bold words'));assert.ok(!el('speechPreview').textContent.includes('**bold**'));assert.equal(gen.length,oldGen);
+ assert.equal(docWorkers.length,1,'Import and preview reuse one worker preparation');
  console.log('PASS UI: Markdown import defaults to complete audio, slow synthesis finishes before media playback, adaptive/native queues, cancellation and Pocket IDs');
 })().catch(e=>{console.error(e);process.exitCode=1});
