@@ -175,7 +175,7 @@ function stopPlayback(){
 function takeAudioGesture(){if(!audioCtx){try{audioCtx=new (window.AudioContext||window.webkitAudioContext)({latencyHint:'playback'})}catch(e){log('AudioContext unavailable: '+e.message)}}if(audioCtx?.state==='suspended')audioCtx.resume().catch(()=>{});/* Call inside select/Play user gesture for iOS. */}
 function emptyAudio(){setGenerated(null);clearMetrics()}
 async function resetEngine(){stopPlayback();const old=session.backend;session.backend=null;session.loading=false;session.autoPending=false;emptyAudio();assignVoices([],null);if(old?.dispose)try{await old.dispose()}catch(e){log('Release: '+e.message)}}
-async function initBrowser(){if(!('speechSynthesis' in window))throw Error('SpeechSynthesis is not available');const update=()=>{if(session.id!=='browser')return;const voices=speechSynthesis.getVoices(),existing=getVoice();assignVoices(voices.map(v=>({id:v.voiceURI,name:v.name+' · '+v.lang+(v.localService?' · local':' · possibly remote')})),voices.some(v=>v.voiceURI===existing)?existing:voices.find(v=>v.lang.startsWith('en'))?.voiceURI);};update();speechSynthesis.addEventListener?.('voiceschanged',update);return {kind:'browser',async generate(text){return {nativeText:text}},dispose(){speechSynthesis.removeEventListener?.('voiceschanged',update);speechSynthesis.cancel()}}}
+async function initBrowser(){if(!('speechSynthesis' in window))throw Error('SpeechSynthesis is not available');const update=()=>{if(session.id!=='browser')return;const voices=speechSynthesis.getVoices(),existing=getVoice();assignVoices(voices.map(v=>({id:v.voiceURI,name:v.name+' · '+v.lang+(v.localService?' · local':' · possibly remote')})),voices.some(v=>v.voiceURI===existing)?existing:(voices.find(v=>v.localService&&v.lang.startsWith('en'))||voices.find(v=>v.lang.startsWith('en')))?.voiceURI);};update();speechSynthesis.addEventListener?.('voiceschanged',update);return {kind:'browser',async generate(text){return {nativeText:text}},dispose(){speechSynthesis.removeEventListener?.('voiceschanged',update);speechSynthesis.cancel()}}}
 async function initKitten(){if(!window.KittenTTSWeb)await loadScript(KITTEN_JS);const {KittenTTS}=window.KittenTTSWeb||{};if(!KittenTTS)throw Error('Kitten browser SDK not available');const engine=await KittenTTS.create({model:'nano-int8',defaultVoice:'bella',analytics:false},(p,info)=>setProgress((p||0)*100,info?.asset||info?.stage||'Loading Kitten assets'));assignVoices(['bella','jasper','luna','bruno','rosie','hugo','kiki','leo'],'bella');return {kind:'wav',async generate(text,voice){const x=await engine.generate(text,{voice,speed:speed()});return x.samples instanceof Float32Array&&x.sampleRate?{samples:x.samples,sampleRate:x.sampleRate}:fileBlob(x.wavData())},dispose:()=>engine.dispose()}}
 async function initKokoro(){
  const {KokoroTTS}=await import(KOKORO_JS);
@@ -291,8 +291,8 @@ async function buildBackend(id){if(id==='browser')return initBrowser();if(id==='
  const j=await m.json();if(!j.graphs?.flow_lm_main||!j.graphs?.mimi_decoder||j.flow?.type!=='drifting')throw Error('7M export format incompatible with Pocket browser ONNX worker');
  return initPocket(id,url.href);
  }throw Error('Unknown backend')}
-// Audio is scheduled on one clock: adjacent buffers start exactly where the
-// preceding one ends. The producer stays at most ~20 s ahead, plus one chunk.
+// Adaptive audio is scheduled on one clock: adjacent buffers start exactly where
+// the preceding one ends. Measured high/low watermarks bound ahead audio.
 // Slow inference can still underrun; count and report it instead of hiding it.
 const MAX_EXPORT_SECONDS=600, MAX_EXPORT_BYTES=32*1024*1024;
 const sleep=ms=>new Promise(r=>setTimeout(r,ms));
@@ -414,7 +414,7 @@ async function playComplete(job){
   audioEl.onerror=()=>{audioFinish=null;reject(Error('Prepared WAV playback failed'))};
  });ended.catch(()=>{});
  await waitRoom(job);if(!current(job))return;job.mediaPlaying=true;
- try{await audioEl.play();job.started=true;metric('firstMs',fmtMs(performance.now()-job.began))}
+ try{await audioEl.play();if(!current(job))return;job.started=true;metric('firstMs',fmtMs(performance.now()-job.began));docProgress(job,'playing',true)}
  catch(e){session.paused=true;badge('Ready to play','warn');status('Audio is fully prepared. Tap Resume to start playback.','warn');updateControls()}
  await ended;
 }
@@ -442,10 +442,11 @@ function preparedDocument(text){
  if(preparingDocument?.source===text&&preparingDocument.key===key)return preparingDocument.promise;
  cancelPreparation();
  if(mode==='plain'||text.length<32768||typeof Worker==='undefined'){
-  const result=mode==='plain'?{text,counts:{}}:md.prepare(text,opts);preparedCache={source:text,key,result};return Promise.resolve(result);
+  const raw=mode==='plain'?{text,counts:{}}:md.prepare(text,opts);const result={text:raw.text,counts:raw.counts};preparedCache={source:text,key,result};return Promise.resolve(result);
  }
  // Parse long uploads away from the audio/UI thread. No model is loaded.
  const p={source:text,key,cancel:null,promise:null};
+ preparingDocument=p;
  p.promise=new Promise((resolve,reject)=>{
   let worker,timer,done=false;
   const finish=(error,result)=>{if(done)return;done=true;clearTimeout(timer);worker?.terminate();if(preparingDocument===p)preparingDocument=null;if(error)reject(error);else{preparedCache={source:text,key,result};resolve(result)}};
@@ -457,7 +458,7 @@ function preparedDocument(text){
    worker.postMessage({text,options:opts});
   }catch(e){finish(e)}
  });
- preparingDocument=p;p.promise.catch(()=>{});return p.promise;
+ p.promise.catch(()=>{});return p.promise;
 }
 async function speakText(text,announce=false){
  if(!session.backend||session.loading||session.voiceLoading)return;
@@ -475,9 +476,11 @@ async function speakText(text,announce=false){
  job.playbackRate=backend.kind==='pocket'||id==='piper'?job.rate:1;
  job.mode=mode;job.full=mode==='full'&&backend.kind!=='browser';job.keepExport=$('keepWav').checked;job.policy=md.bufferPolicy(mode);job.pending=[];job.pendingSeconds=0;job.totalChars=parts.reduce((n,p)=>n+p.length,0);job.doneChars=0;job.writeTail=Promise.resolve();job.recovering=false;job.throttled=false;
  if(job.full)job.retain=false;
+ if(!announce&&job.full)log('Continuous mode: prepare every chunk before playing; no inference during playback.');
  activeRead=job;session.speaking=true;session.busy=true;session.paused=wasPaused;updateControls();
  try{
   status((announce?'Announcing':job.full?'Preparing complete document':'Reading')+' · '+LABELS[id]);docProgress(job,'',true);
+  if(!announce&&mode==='full'&&backend.kind==='browser')log('Native speech has no PCM export API; complete-document preparation is available only for local audio-generating engines. Native voices may pause between utterances.');
   if(backend.kind==='browser'){
    metric('generateMs','native');session.busy=false;updateControls();
    // Queue two native utterances; the browser can prepare the next one
@@ -546,7 +549,7 @@ async function chooseEngine(id){const version=++session.version;session.voiceRev
 }
 function pause(){if(!session.speaking||session.paused)return;session.paused=true;if(session.id==='browser')speechSynthesis.pause();else if(activeRead?.mediaPlaying)audioEl.pause();else audioCtx?.suspend().catch(e=>log(e.message));badge('Paused','warn');if(activeRead)docProgress(activeRead,'paused');updateControls()}
 function resume(){if(!session.speaking||!session.paused)return;session.paused=false;if(session.id==='browser')speechSynthesis.resume();else if(activeRead?.mediaPlaying){audioEl.play().then(()=>{if(activeRead&&!activeRead.started){activeRead.started=true;metric('firstMs',fmtMs(performance.now()-activeRead.began))}}).catch(e=>{session.paused=true;status('Playback blocked: '+e.message,'warn');updateControls()})}else audioCtx?.resume().catch(e=>status('Resume blocked: '+e.message,'warn'));badge('Ready','good');updateControls()}
-function startClicked(){takeAudioGesture();if(session.speaking&&session.paused){resume();return}if(!session.backend||session.voiceLoading)return;speakText($('text').value)}
+function startClicked(){takeAudioGesture();if(session.speaking&&session.paused){resume();return}if(!session.backend||session.voiceLoading||session.loading||session.busy)return;speakText($('text').value)}
 function exportWav(){if(!(session.generated instanceof Blob))return;const a=document.createElement('a'),url=URL.createObjectURL(session.generated);a.href=url;a.download='browser-tts-'+(session.id||'unknown')+'-'+Date.now()+'.wav';document.body.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),5000)}
 $('engine').addEventListener('change',e=>chooseEngine(e.target.value));$('loadPocket7').onclick=()=>{if(session.id==='pocket7')chooseEngine('pocket7')};
 $('pocket7Base').value=localStorage.getItem('tts-test-pocket7-url')||'';$('pocket7Base').addEventListener('input',()=>localStorage.setItem('tts-test-pocket7-url',$('pocket7Base').value));
