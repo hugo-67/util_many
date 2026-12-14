@@ -134,7 +134,7 @@ function releaseBackend(backend){if(!backend)return Promise.resolve();return mod
 let activeRead=null;const nativeWaiters=new Set();
 let audioEl=new Audio();audioEl.preload='auto';let audioFinish=null;
 let audioCtx=null;
-let fileRevision=0,previewText='',preparedCache=null,fullMediaUrl=null,fullSpool=null;
+let fileRevision=0,previewText='',preparedCache=null,preparingDocument=null,fullMediaUrl=null,fullSpool=null;
 const stamp=()=>new Date().toLocaleTimeString();
 function log(s){const msg=`[${stamp()}] ${s}`;logLines.push(msg);if(logLines.length>180)logLines.shift();$('log').textContent=logLines.join('\n');$('log').scrollTop=$('log').scrollHeight;console.info('[tts-comparison]',s)}
 function status(s,tone='normal'){$('status').textContent=s;$('status').className='signal'+(tone==='bad'?' bad':tone==='warn'?' warn':'');log(s)}
@@ -176,7 +176,7 @@ function takeAudioGesture(){if(!audioCtx){try{audioCtx=new (window.AudioContext|
 function emptyAudio(){setGenerated(null);clearMetrics()}
 async function resetEngine(){stopPlayback();const old=session.backend;session.backend=null;session.loading=false;session.autoPending=false;emptyAudio();assignVoices([],null);if(old?.dispose)try{await old.dispose()}catch(e){log('Release: '+e.message)}}
 async function initBrowser(){if(!('speechSynthesis' in window))throw Error('SpeechSynthesis is not available');const update=()=>{if(session.id!=='browser')return;const voices=speechSynthesis.getVoices(),existing=getVoice();assignVoices(voices.map(v=>({id:v.voiceURI,name:v.name+' · '+v.lang+(v.localService?' · local':' · possibly remote')})),voices.some(v=>v.voiceURI===existing)?existing:voices.find(v=>v.lang.startsWith('en'))?.voiceURI);};update();speechSynthesis.addEventListener?.('voiceschanged',update);return {kind:'browser',async generate(text){return {nativeText:text}},dispose(){speechSynthesis.removeEventListener?.('voiceschanged',update);speechSynthesis.cancel()}}}
-async function initKitten(){if(!window.KittenTTSWeb)await loadScript(KITTEN_JS);const {KittenTTS}=window.KittenTTSWeb||{};if(!KittenTTS)throw Error('Kitten browser SDK not available');const engine=await KittenTTS.create({model:'nano-int8',defaultVoice:'bella',analytics:false},(p,info)=>setProgress((p||0)*100,info?.asset||info?.stage||'Loading Kitten assets'));assignVoices(['bella','jasper','luna','bruno','rosie','hugo','kiki','leo'],'bella');return {kind:'wav',async generate(text,voice){const x=await engine.generate(text,{voice,speed:speed()});return fileBlob(x.wavData())},dispose:()=>engine.dispose()}}
+async function initKitten(){if(!window.KittenTTSWeb)await loadScript(KITTEN_JS);const {KittenTTS}=window.KittenTTSWeb||{};if(!KittenTTS)throw Error('Kitten browser SDK not available');const engine=await KittenTTS.create({model:'nano-int8',defaultVoice:'bella',analytics:false},(p,info)=>setProgress((p||0)*100,info?.asset||info?.stage||'Loading Kitten assets'));assignVoices(['bella','jasper','luna','bruno','rosie','hugo','kiki','leo'],'bella');return {kind:'wav',async generate(text,voice){const x=await engine.generate(text,{voice,speed:speed()});return x.samples instanceof Float32Array&&x.sampleRate?{samples:x.samples,sampleRate:x.sampleRate}:fileBlob(x.wavData())},dispose:()=>engine.dispose()}}
 async function initKokoro(){
  const {KokoroTTS}=await import(KOKORO_JS);
  if(!KokoroTTS)throw Error('Kokoro runtime did not expose KokoroTTS');
@@ -203,7 +203,7 @@ async function initKokoro(){
  return {kind:'wav',async generate(text,voice){
   // The common document reader already limits Kokoro chunks to 155 chars.
   const a=await withDeadline(tts.generate(text,{voice,speed:speed()}),90000,'Kokoro speech generation');
-  if(a?.audio&&a?.sampling_rate)return wav(a.audio instanceof Float32Array?a.audio:new Float32Array(a.audio),a.sampling_rate);
+  if(a?.audio&&a?.sampling_rate)return {samples:a.audio instanceof Float32Array?a.audio:new Float32Array(a.audio),sampleRate:a.sampling_rate};
   if(typeof a?.toBlob==='function')return a.toBlob();
   throw Error('Kokoro returned an unknown audio representation');
  },dispose:async()=>{await tts.dispose?.()}};
@@ -247,7 +247,7 @@ async function initEspeak(){
  // Only preload English; other languages fetched when user selects a voice.
  const voices=engine.listVoices().map(x=>({id:x.languages?.[0]?.name||x.name,name:x.name+' ('+(x.languages?.[0]?.name||'')+')'}));
  assignVoices(voices,'en-us');engine.setVoice('en-us');
- return {kind:'wav',async generate(text,voice){await engine.loadVoice(voice);const result=engine.synthesize(text,{voice,rate:Math.round(175*speed())});return new Blob([encodeWav(result.samples,result.sampleRate)],{type:'audio/wav'})},
+ return {kind:'wav',async generate(text,voice){await engine.loadVoice(voice);const result=engine.synthesize(text,{voice,rate:Math.round(175*speed())});return result.samples instanceof Int16Array?{samples:Float32Array.from(result.samples,x=>x/32768),sampleRate:result.sampleRate}:new Blob([encodeWav(result.samples,result.sampleRate)],{type:'audio/wav'})},
   async setVoice(v){await engine.loadVoice(v);engine.setVoice(v)},dispose:()=>{}};
 }
 const BUILTIN_POCKET_VOICES=['alba','azelma','cosette','eponine','fantine','javert','jean','marius'];
@@ -320,6 +320,22 @@ function monoPCM(buffer){
  if(buffer.numberOfChannels===1)return buffer.getChannelData(0);
  const mono=new Float32Array(buffer.length);for(let c=0;c<buffer.numberOfChannels;c++){const ch=buffer.getChannelData(c);for(let i=0;i<mono.length;i++)mono[i]+=ch[i]/buffer.numberOfChannels}return mono;
 }
+async function decodeGenerated(result,trim){
+ let buffer;
+ if(result?.samples instanceof Float32Array&&result.sampleRate){
+  const [a,b]=trim?md.edgeSilence(result.samples,result.sampleRate):[0,result.samples.length];
+  const data=result.samples.subarray(a,b);
+  if(!data.length)throw Error('TTS returned empty audio');
+  buffer=audioCtx.createBuffer(1,data.length,result.sampleRate);buffer.copyToChannel(data,0);return buffer;
+ }
+ buffer=await audioCtx.decodeAudioData(await fileBlob(result).arrayBuffer());
+ if(!trim)return buffer;
+ const samples=monoPCM(buffer),[a,b]=md.edgeSilence(samples,buffer.sampleRate);
+ if(a===0&&b===buffer.length)return buffer;
+ const cut=audioCtx.createBuffer(buffer.numberOfChannels,b-a,buffer.sampleRate);
+ for(let c=0;c<buffer.numberOfChannels;c++)cut.copyToChannel(buffer.getChannelData(c).subarray(a,b),c);
+ return cut;
+}
 function scheduleBuffer(job,buffer){
  if(!current(job))return;
  const ctx=audioCtx,now=ctx.currentTime,first=!job.started;
@@ -334,7 +350,7 @@ function flushStartup(job,force=false){
  if(!current(job)||session.paused||!job.pending.length)return;
  const remaining=Math.max(0,job.totalChars-job.doneChars);
  const goal=job.policy.goal(remaining,job.recovering);
- if(!force&&job.pendingSeconds<goal)return;
+ if(!force&&(!job.started||job.recovering)&&job.pendingSeconds<goal)return;
  const pending=job.pending;job.pending=[];job.pendingSeconds=0;
  if(job.recovering){job.recovering=false;job.next=0;log('Rebuffer complete; resuming continuous audio')}
  for(const buffer of pending)scheduleBuffer(job,buffer);
@@ -356,11 +372,11 @@ function queueAudio(job,buffer,pcm=null){
   job.underruns++;job.recovering=true;
   log('Audio reserve exhausted; rebuilding a larger buffer instead of restarting each chunk');
  }
- if(!job.started||job.recovering||session.paused){
+ if(!job.started||job.recovering||session.paused||job.pending.length){
   job.pending.push(buffer);job.pendingSeconds+=buffer.duration/job.playbackRate;
   // For non-fast modes use a measured initial synthesis sample before deciding
   // how much reserve to build; a slow Pocket packet stream is not a whole sample.
-  if(job.policy.observed||job.mode==='fast')flushStartup(job);
+  if(job.policy.observed||job.mode==='fast'||job.started&&!job.recovering)flushStartup(job);
  }else scheduleBuffer(job,buffer);
 }
 function pocketPCM(job,data,rate){
@@ -389,7 +405,7 @@ async function playComplete(job){
  fullSpool=job.spool;job.spool=null;
  fullMediaUrl=URL.createObjectURL(file);audioEl.src=fullMediaUrl;audioEl.preload='auto';audioEl.playbackRate=job.playbackRate;
  if(job.keepExport)setGenerated(file);
- job.mediaPlaying=true;session.busy=false;updateControls();
+ session.busy=false;updateControls();
  status('Document fully prepared. Playing without further synthesis.');
  docProgress(job,'complete',true);
  const ended=new Promise((resolve,reject)=>{
@@ -397,7 +413,7 @@ async function playComplete(job){
   audioEl.onended=()=>{audioFinish=null;resolve()};
   audioEl.onerror=()=>{audioFinish=null;reject(Error('Prepared WAV playback failed'))};
  });ended.catch(()=>{});
- await waitRoom(job);if(!current(job))return;
+ await waitRoom(job);if(!current(job))return;job.mediaPlaying=true;
  try{await audioEl.play();job.started=true;metric('firstMs',fmtMs(performance.now()-job.began))}
  catch(e){session.paused=true;badge('Ready to play','warn');status('Audio is fully prepared. Tap Resume to start playback.','warn');updateControls()}
  await ended;
@@ -417,21 +433,49 @@ function speakNative(text,job){
  });
 }
 function speechOptions(){return {code:$('mdCode').value||'announce',links:$('mdLinks').value||'label',math:$('mdMath').value||'speak',images:$('mdImages').value||'alt',strikes:$('mdStrikes').value||'skip',technical:$('mdTechnical').value!=='off'}}
-function preparedDocument(text){const mode=$('inputMode').value,opts=speechOptions(),key=JSON.stringify([mode,opts]);if(preparedCache?.source===text&&preparedCache.key===key)return preparedCache.result;const result=mode==='plain'?{text,counts:{}}:md.prepare(text,opts);preparedCache={source:text,key,result};return result}
+function cancelPreparation(){
+ if(preparingDocument){const p=preparingDocument;preparingDocument=null;p.cancel()}
+}
+function preparedDocument(text){
+ const mode=$('inputMode').value,opts=speechOptions(),key=JSON.stringify([mode,opts]);
+ if(preparedCache?.source===text&&preparedCache.key===key)return Promise.resolve(preparedCache.result);
+ if(preparingDocument?.source===text&&preparingDocument.key===key)return preparingDocument.promise;
+ cancelPreparation();
+ if(mode==='plain'||text.length<32768||typeof Worker==='undefined'){
+  const result=mode==='plain'?{text,counts:{}}:md.prepare(text,opts);preparedCache={source:text,key,result};return Promise.resolve(result);
+ }
+ // Parse long uploads away from the audio/UI thread. No model is loaded.
+ const p={source:text,key,cancel:null,promise:null};
+ p.promise=new Promise((resolve,reject)=>{
+  let worker,timer,done=false;
+  const finish=(error,result)=>{if(done)return;done=true;clearTimeout(timer);worker?.terminate();if(preparingDocument===p)preparingDocument=null;if(error)reject(error);else{preparedCache={source:text,key,result};resolve(result)}};
+  p.cancel=()=>finish(Error('Document changed'));
+  try{worker=new Worker('./tts_markdown_prepare_worker.js');
+   worker.onmessage=e=>e.data.error?finish(Error(e.data.error)):finish(null,e.data.result);
+   worker.onerror=e=>finish(Error('Markdown preparation failed: '+(e.message||'worker unavailable')));
+   timer=setTimeout(()=>finish(Error('Markdown preparation timed out; split the document into smaller sections')),60000);
+   worker.postMessage({text,options:opts});
+  }catch(e){finish(e)}
+ });
+ preparingDocument=p;p.promise.catch(()=>{});return p.promise;
+}
 async function speakText(text,announce=false){
  if(!session.backend||session.loading||session.voiceLoading)return;
  const backend=session.backend,id=session.id,version=session.version,voice=getVoice();
  if(!announce&&text.length>2*1024*1024){status('Text exceeds the 2 million character safety limit. Split it into smaller documents.','warn');return}
- const spoken=announce?text:preparedDocument(text).text;
- if(!spoken.trim()){status('There is no speakable text. Check the Markdown settings.','warn');return}
+ stopPlayback();const prepToken=session.stopId;let spoken;
+ try{if(!announce){session.busy=true;session.speaking=true;updateControls();status('Preparing document text…')}spoken=announce?text:(await preparedDocument(text)).text}
+ catch(e){if(session.version===version&&session.stopId===prepToken){session.busy=false;session.speaking=false;status(e.message,'bad');updateControls()}return}
+ if(session.version!==version||session.stopId!==prepToken)return;
+ if(!spoken.trim()){session.busy=false;session.speaking=false;status('There is no speakable text. Check the Markdown settings.','warn');updateControls();return}
  const mode=announce?'fast':($('bufferMode').value||'balanced');
  const parts=md.chunks(spoken,backend.kind==='browser'?{first:180,target:240,max:260}:id==='kokoro'?{first:140,target:155,max:155}:{first:mode==='fast'?120:240,target:280,max:300});
- stopPlayback();setGenerated(null);
+ const wasPaused=session.paused;setGenerated(null);
  const job={version,backend,voice,rate:Number($('speed').value)||1,playbackRate:1,chunks:parts,prepared:0,began:performance.now(),next:0,started:false,canceled:false,sources:new Set(),pcm:[],retain:backend.kind!=='browser'&&(announce||$('keepWav').checked),exportRate:0,exportBytes:0,exportLimited:false,duration:0,genMs:0,underruns:0};
  job.playbackRate=backend.kind==='pocket'||id==='piper'?job.rate:1;
  job.mode=mode;job.full=mode==='full'&&backend.kind!=='browser';job.keepExport=$('keepWav').checked;job.policy=md.bufferPolicy(mode);job.pending=[];job.pendingSeconds=0;job.totalChars=parts.reduce((n,p)=>n+p.length,0);job.doneChars=0;job.writeTail=Promise.resolve();job.recovering=false;job.throttled=false;
  if(job.full)job.retain=false;
- activeRead=job;session.speaking=true;session.busy=true;session.paused=false;updateControls();
+ activeRead=job;session.speaking=true;session.busy=true;session.paused=wasPaused;updateControls();
  try{
   status((announce?'Announcing':job.full?'Preparing complete document':'Reading')+' · '+LABELS[id]);docProgress(job,'',true);
   if(backend.kind==='browser'){
@@ -458,7 +502,7 @@ async function speakText(text,announce=false){
     });
     if(!current(job))return;if(job.audioError)throw job.audioError;
     if(backend.kind!=='pocket'){
-     const decoded=await audioCtx.decodeAudioData(await fileBlob(result).arrayBuffer());
+     const decoded=await decodeGenerated(result,!announce);
      if(!current(job))return;queueAudio(job,decoded);
     }
     await job.writeTail;if(!current(job))return;if(job.audioError)throw job.audioError;
@@ -521,13 +565,13 @@ $('voice').addEventListener('change',async()=>{
 });
 $('play').onclick=startClicked;$('pause').onclick=pause;$('resume').onclick=resume;$('stop').onclick=()=>{session.voiceRevision++;session.voiceLoading=false;if(session.loading){++session.version;session.loading=false;const aborted=session.backend;session.backend=null;Promise.resolve(aborted?.dispose?.()).catch(()=>{});stopPlayback();badge('Canceled','warn');status('Model load canceled. Select the model again if needed.','warn')}else{stopPlayback();badge(session.backend?'Ready':'Not loaded');$('readProgress').textContent='Stopped. Buffered audio discarded.';status('Stopped. You can play another sample.')}};$('download').onclick=exportWav;
 $('speed').addEventListener('input',()=>{$('speedValue').value=(Number($('speed').value)||1).toFixed(2)+'×';if(session.backend?.kind==='pocket')$('speedHint').textContent='Pocket: playback speed (changes pitch)';else if(session.id==='piper')$('speedHint').textContent='Piper: playback speed (changes pitch)';else if(session.id==='espeak')$('speedHint').textContent='Spellophone: native synthesis speed';else $('speedHint').textContent='Native synthesis speed';});
-function invalidatePreview(){preparedCache=null;previewText='';$('speechPreview').hidden=true;$('speechPreview').textContent='';$('previewInfo').textContent='';$('copySpeech').disabled=true}
+function invalidatePreview(){cancelPreparation();preparedCache=null;previewText='';$('speechPreview').hidden=true;$('speechPreview').textContent='';$('previewInfo').textContent='';$('copySpeech').disabled=true}
 function editorChanged(){fileRevision++;$('chars').textContent=$('text').value.length.toLocaleString()+' characters';invalidatePreview()}
 async function importDocument(file){
  if(!file)return;const rev=++fileRevision;
  if(!/\.(md|markdown|mdown|mkd|txt)$/i.test(file.name)){ $('fileInfo').textContent='Choose a Markdown or plain text file.';return}
  if(file.size>2*1024*1024){$('fileInfo').textContent='File exceeds the 2 MiB browser safety limit.';return}
- try{const content=await file.text();if(rev!==fileRevision)return;stopPlayback();$('text').value=content;$('inputMode').value=/\.txt$/i.test(file.name)?'plain':'markdown';$('bufferMode').value='full';editorChanged();$('fileInfo').textContent=file.name+' · '+Math.ceil(file.size/1024)+' KB · imported locally';$('readProgress').textContent='Document loaded. Continuous mode will prepare it completely before playing.'}
+ try{const content=await file.text();if(rev!==fileRevision)return;stopPlayback();$('text').value=content;$('inputMode').value=/\.txt$/i.test(file.name)?'plain':'markdown';$('bufferMode').value='full';editorChanged();$('fileInfo').textContent=file.name+' · '+Math.ceil(file.size/1024)+' KB · imported locally';$('readProgress').textContent='Document loaded. Continuous mode will prepare it completely before playing.';if(content.length>=32768&&$('inputMode').value==='markdown')preparedDocument(content).catch(e=>{if($('text').value===content)log('Document preparation: '+e.message)})}
  catch(e){if(rev===fileRevision)$('fileInfo').textContent='Import failed: '+e.message}
 }
 $('importMarkdown').onclick=()=>$('markdownFile').click();
@@ -538,11 +582,11 @@ $('dropzone').addEventListener('drop',e=>{e.preventDefault();$('dropzone').class
 $('resetText').onclick=()=>{$('text').value=SAMPLE;$('fileInfo').textContent='Sample text restored.';editorChanged()};
 $('text').addEventListener('input',editorChanged);editorChanged();
 for(const key of ['inputMode','mdCode','mdLinks','mdMath','mdImages','mdStrikes','mdTechnical'])$(key).addEventListener('change',invalidatePreview);
-$('previewSpeech').onclick=()=>{if($('text').value.length>2*1024*1024){$('previewInfo').textContent='Text too large; split it into smaller documents.';return}const result=preparedDocument($('text').value);previewText=result.text;$('speechPreview').hidden=false;$('speechPreview').textContent=previewText.slice(0,20000)+(previewText.length>20000?'\n… Preview limited to 20,000 characters; speech uses the full text.':'');$('previewInfo').textContent=previewText.length.toLocaleString()+' spoken characters'+(Object.keys(result.counts).length?' · '+Object.entries(result.counts).map(([k,v])=>v+' '+k).join(', '):'');$('copySpeech').disabled=!previewText};
+$('previewSpeech').onclick=async()=>{if($('text').value.length>2*1024*1024){$('previewInfo').textContent='Text too large; split it into smaller documents.';return}const source=$('text').value,revision=fileRevision,key=JSON.stringify([$ ('inputMode').value,speechOptions()]);$('previewInfo').textContent='Preparing spoken text…';let result;try{result=await preparedDocument(source)}catch(e){if(revision===fileRevision)$('previewInfo').textContent=e.message;return}if(revision!==fileRevision||key!==JSON.stringify([$ ('inputMode').value,speechOptions()]))return;previewText=result.text;$('speechPreview').hidden=false;$('speechPreview').textContent=previewText.slice(0,20000)+(previewText.length>20000?'\n… Preview limited to 20,000 characters; speech uses the full text.':'');$('previewInfo').textContent=previewText.length.toLocaleString()+' spoken characters'+(Object.keys(result.counts).length?' · '+Object.entries(result.counts).map(([k,v])=>v+' '+k).join(', '):'');$('copySpeech').disabled=!previewText};
 $('copySpeech').onclick=()=>navigator.clipboard.writeText(previewText).catch(e=>status('Clipboard unavailable: '+e.message,'warn'));
 $('clearLog').onclick=()=>{logLines.length=0;$('log').textContent=''};$('copyLog').onclick=()=>navigator.clipboard.writeText(logLines.join('\n')).catch(e=>status('Clipboard unavailable: '+e.message,'warn'));
 const environment=[navigator.userAgentData?.platform||navigator.platform||'unknown platform','WASM: '+('WebAssembly' in window?'yes':'no'),'WebGPU: '+(navigator.gpu?'yes':'no'),'cross-origin isolated: '+(crossOriginIsolated?'yes':'no'),'CPU threads: '+(navigator.hardwareConcurrency||'?'),'memory: '+(navigator.deviceMemory||'?')+' GB'];$('environment').textContent=environment.join(' · ');
-window.addEventListener('beforeunload',()=>{stopPlayback();session.backend?.dispose?.();if(session.objectUrl)URL.revokeObjectURL(session.objectUrl);audioCtx?.close()});
+window.addEventListener('beforeunload',()=>{cancelPreparation();stopPlayback();session.backend?.dispose?.();if(session.objectUrl)URL.revokeObjectURL(session.objectUrl);audioCtx?.close()});
 updateControls();storageUsage();log('Ready. No model requested. Select an engine to load only its weights.');
 </script>
 </body>
