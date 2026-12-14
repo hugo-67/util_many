@@ -212,6 +212,21 @@ function wavHeader(rate,bytes){
  const h=new ArrayBuffer(44),v=new DataView(h),word=(at,x)=>{for(let i=0;i<x.length;i++)v.setUint8(at+i,x.charCodeAt(i))};
  word(0,'RIFF');v.setUint32(4,36+bytes,true);word(8,'WAVE');word(12,'fmt ');v.setUint32(16,16,true);v.setUint16(20,1,true);v.setUint16(22,1,true);v.setUint32(24,rate,true);v.setUint32(28,rate*2,true);v.setUint16(32,2,true);v.setUint16(34,16,true);word(36,'data');v.setUint32(40,bytes,true);return h;
 }
+// Remove only abnormally long leading/trailing silence on independently
+// synthesized chunks. Preserve sentence rhythm; never trim streaming packets
+// or internal pauses. A quiet/all-silent clip is left intact.
+function edgeSilence(samples,rate){
+ const window=Math.max(1,Math.round(rate*.01)),threshold=.0025;
+ if(samples.length<rate*.45)return [0,samples.length];
+ const quiet=(a,b)=>{let sum=0;for(let i=a;i<b;i++)sum+=samples[i]*samples[i];return Math.sqrt(sum/Math.max(1,b-a))<threshold};
+ let start=0,end=samples.length;
+ while(start+window<end&&quiet(start,start+window))start+=window;
+ while(end-window>start&&quiet(end-window,end))end-=window;
+ if(end-start<rate*.05)return [0,samples.length];
+ const left=start>rate*.25?Math.max(0,start-Math.round(rate*.08)):0;
+ const right=samples.length-end>rate*.30?Math.min(samples.length,end+Math.round(rate*.12)):samples.length;
+ return [left,right];
+}
 function packPCM(samples){
  const bytes=new Uint8Array(samples.length*2),v=new DataView(bytes.buffer);
  for(let i=0;i<samples.length;i++){const x=Math.max(-1,Math.min(1,samples[i]));v.setInt16(i*2,x<0?x*32768:x*32767,true)}
@@ -250,6 +265,6 @@ async function createSpool(storage,{memoryLimit=96*1024*1024,diskLimit=1024*1024
 }
 // Serializes work for a single model; a rejected task never poisons the queue.
 function serial(){let tail=Promise.resolve();return fn=>{const job=tail.then(fn);tail=job.catch(()=>{});return job}}
-const api={prepare,chunks,serial,defaults,codeSpeech,mathSpeech,bufferPolicy,wavHeader,packPCM,createSpool};
+const api={prepare,chunks,serial,defaults,codeSpeech,mathSpeech,bufferPolicy,wavHeader,packPCM,createSpool,edgeSilence};
 if(typeof module==='object'&&module.exports)module.exports=api;else root.MarkdownSpeech=api;
 })(typeof globalThis!=='undefined'?globalThis:this);
