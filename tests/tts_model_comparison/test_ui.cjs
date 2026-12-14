@@ -11,7 +11,7 @@ assert.ok(code&&code.length>10000);assert.match(html,/Programmer Reference Summa
 for(const name of ['browser','kitten','pocket7','pocket18','kokoro','piper','espeak'])assert.ok(html.includes('value="'+name+'"'));
 const sleep=ms=>new Promise(r=>setTimeout(r,ms));
 async function until(fn,label,ms=2500){const deadline=Date.now()+ms;while(!fn()){if(Date.now()>deadline)throw Error('Timeout: '+label);await sleep(5)}}
-const elements=new Map(),spoken=[],requested=[],workers=[],scheduled=[],gen=[];
+const elements=new Map(),spoken=[],requested=[],workers=[],scheduled=[],gen=[],mediaStarts=[];
 class El{
  constructor(id){Object.assign(this,{id,value:'',textContent:'',className:'',disabled:false,hidden:false,checked:false,options:[],style:{},handlers:{},children:[],scrollHeight:0,scrollTop:0})}
  addEventListener(t,fn){(this.handlers[t]??=[]).push(fn)}
@@ -28,7 +28,7 @@ const voices=[{voiceURI:'en',name:'English',lang:'en-US',localService:true},{voi
 let nativeQueue=[],nativeActive=null,nativeTimer=null,nativePaused=false,maxNative=0;
 function nativePump(){if(nativePaused||nativeTimer)return;if(!nativeActive)nativeActive=nativeQueue.shift();if(!nativeActive)return;const u=nativeActive;u.onstart?.();nativeTimer=setTimeout(()=>{nativeTimer=null;nativeActive=null;u.onend?.();nativePump()},12)}
 const speech={getVoices:()=>voices,addEventListener(){},removeEventListener(){},cancel(){clearTimeout(nativeTimer);nativeTimer=null;nativeQueue=[];nativeActive=null;nativePaused=false},pause(){nativePaused=true;clearTimeout(nativeTimer);nativeTimer=null},resume(){nativePaused=false;nativePump()},speak(u){spoken.push(u.text);nativeQueue.push(u);maxNative=Math.max(maxNative,nativeQueue.length+(nativeActive?1:0));nativePump()}};
-class Audio{constructor(){this.duration=1}pause(){}load(){}removeAttribute(){}}
+class Audio{constructor(){this.duration=1;this.timer=null}pause(){clearTimeout(this.timer)}load(){}removeAttribute(){}play(){mediaStarts.push({generated:gen.length,at:Date.now()});this.timer=setTimeout(()=>this.onended?.(),50);return Promise.resolve()}}
 class FakeAudioContext{
  constructor(){this.state='running';this.epoch=Date.now();this.offset=0;this.sampleRate=24000;this.destination={};this.sources=new Set()}
  get currentTime(){return this.offset+(this.state==='running'?(Date.now()-this.epoch)/1000:0)}
@@ -62,14 +62,14 @@ const finished=()=>!state().session.speaking&&!state().session.busy;
  el('voice').value='uk';el('voice').fire('change');await until(()=>!state().session.voiceLoading&&finished(),'voice preview');assert.ok(spoken.some(t=>t.includes('British')));
  el('play').onclick();await until(finished,'plain sample');assert.ok(spoken.some(t=>t.includes('A local T T S smoke test')));
  const imported='# Heading\n\n**Useful** content.\n\n- [x] Complete.';
- el('markdownFile').files=[{name:'demo.md',size:100,text:async()=>imported}];el('markdownFile').fire('change');await until(()=>el('text').value===imported,'file import');assert.equal(el('inputMode').value,'markdown');
- el('previewSpeech').onclick();assert.ok(el('speechPreview').textContent.includes('Completed: Complete'));assert.ok(!el('speechPreview').textContent.includes('**'));await el('copySpeech').onclick();assert.ok(clipboard[0].includes('Useful content'));
- el('inputMode').value='plain';el('inputMode').fire('change');el('previewSpeech').onclick();assert.ok(el('speechPreview').textContent.includes('**Useful**'));
+ el('markdownFile').files=[{name:'demo.md',size:100,text:async()=>imported}];el('markdownFile').fire('change');await until(()=>el('text').value===imported,'file import');assert.equal(el('inputMode').value,'markdown');assert.equal(el('bufferMode').value,'full');
+ await el('previewSpeech').onclick();assert.ok(el('speechPreview').textContent.includes('Completed: Complete'));assert.ok(!el('speechPreview').textContent.includes('**'));await el('copySpeech').onclick();assert.ok(clipboard[0].includes('Useful content'));
+ el('inputMode').value='plain';el('inputMode').fire('change');await el('previewSpeech').onclick();assert.ok(el('speechPreview').textContent.includes('**Useful**'));
  el('dropzone').fire('drop',{dataTransfer:{files:[{name:'drop.md',size:20,text:async()=> '# Dropped'}]}});await until(()=>el('text').value==='# Dropped','drag drop');
  el('markdownFile').files=[{name:'big.md',size:3*1024*1024,text:async()=>{throw Error('must not read oversized file')}}];el('markdownFile').fire('change');assert.match(el('fileInfo').textContent,/exceeds/i);
  const passage=('A complete sentence with enough words for a natural break. ').repeat(32).trim();el('text').value='# Reading\n\n'+passage;
  const nativeStart=spoken.length;el('play').onclick();await until(finished,'native multi-chunk');assert.ok(spoken.length-nativeStart>2);assert.ok(maxNative<=2);assert.ok(!spoken.slice(nativeStart).join(' ').includes('#'));
- await select('kitten');const baseSchedule=scheduled.length,baseGen=gen.length;
+ await select('kitten');el('bufferMode').value='fast';const baseSchedule=scheduled.length,baseGen=gen.length;
  el('text').value=passage;el('play').onclick();
  await until(()=>scheduled.length>=baseSchedule+2,'two audio chunks scheduled');
  const first=scheduled[baseSchedule],second=scheduled[baseSchedule+1];
@@ -84,6 +84,13 @@ const finished=()=>!state().session.speaking&&!state().session.busy;
  await until(()=>state().activeRead?.pending.length>0,'initial prebuffer');
  assert.equal(scheduled.length,pre,'No playback before the selected initial buffer');
  await until(finished,'short prebuffered document');assert.ok(scheduled.length>pre);assert.equal(state().session.generated,null);
+ // Full mode must not start playback until all chunks have been generated,
+ // even if synthesis is much slower than the mock audio duration.
+ el('bufferMode').value='full';el('keepWav').checked=true;delay=140;
+ const beforeFull=gen.length,beforeMedia=mediaStarts.length,beforeSchedule=scheduled.length;
+ el('text').value=('A Markdown sentence for a slow phone. ').repeat(20);el('play').onclick();
+ await until(()=>gen.length>beforeFull,'full preparation started');assert.equal(mediaStarts.length,beforeMedia);
+ await until(finished,'complete preparation and playback',6000);assert.equal(mediaStarts.length,beforeMedia+1);assert.equal(mediaStarts.at(-1).generated,gen.length);assert.equal(scheduled.length,beforeSchedule);assert.ok(gen.length-beforeFull>1);assert.ok(state().session.generated.size>44);
  el('bufferMode').value='fast';el('keepWav').checked=true;
  // Stop while the non-cancelable model is generating, then restart. Its late
  // result must be discarded and a second inference must never overlap it.
@@ -93,5 +100,5 @@ const finished=()=>!state().session.speaking&&!state().session.busy;
  pocketWorks=true;await select('pocket18');const worker=workers[workers.length-1];assert.ok(worker.messages.some(m=>m.type==='generate'&&m.data.requestId));
  const p0=scheduled.length;el('text').value='Streamed local speech.';el('play').onclick();await until(finished,'Pocket streaming');assert.equal(scheduled.length,p0+1);
  el('text').value='Stopped Pocket document';el('play').onclick();await until(()=>worker.messages.filter(m=>m.type==='generate').length>=3,'Pocket generation started');el('stop').onclick();const count=scheduled.length;el('text').value='Replacement Pocket document';el('play').onclick();await until(finished,'Pocket restart after cancellation');await sleep(30);assert.equal(scheduled.length,count+1,'Only the replacement request may schedule new audio');
- console.log('PASS UI: lazy engines, announcements, Markdown import/drop/preview, native queue, contiguous WAV scheduling, pause/cancel, serial inference, Pocket request IDs');
+ console.log('PASS UI: Markdown import defaults to complete audio, slow synthesis finishes before media playback, adaptive/native queues, cancellation and Pocket IDs');
 })().catch(e=>{console.error(e);process.exitCode=1});
