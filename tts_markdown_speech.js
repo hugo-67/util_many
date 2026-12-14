@@ -161,22 +161,95 @@ function prepare(input,options={}){
 // limit every chunk, including unusually long URLs or unbroken Unicode text.
 function chunks(text,{first=120,target=240,max=320}={}){
  max=Math.max(32,Math.floor(max));first=Math.min(max,Math.max(24,first));target=Math.min(max,Math.max(32,target));
- const out=[];let rest=String(text).trim();
- while(rest){const aim=out.length?target:first;if(rest.length<=aim){out.push(rest);break}
-  const cap=Math.min(max,aim), sample=rest.slice(0,cap+1);let cut=0;
+ const out=[],source=String(text).trim();let pos=0;
+ // Scan with a cursor instead of repeatedly slicing the entire remainder.
+ while(pos<source.length){
+  const aim=out.length?target:first,remaining=source.length-pos;
+  if(remaining<=aim){out.push(source.slice(pos));break}
+  const cap=Math.min(max,aim),sample=source.slice(pos,pos+cap+1);let cut=0;
   for(const m of sample.matchAll(/(?:[.!?…](?:["'”’)]*)\s+|\n{2,})/g)){
    if(m.index>aim*.38&&m.index+m[0].length<=cap)cut=m.index+m[0].length;
   }
   if(!cut)for(const m of sample.matchAll(/[,;:]\s+/g)){if(m.index>aim*.55&&m.index+m[0].length<=cap)cut=m.index+m[0].length}
-  if(!cut){const m=sample.slice(0,cap+1).match(/\s+\S*$/);cut=m&&m.index>0?m.index:cap}
-  if(cut>0&&/[\uD800-\uDBFF]/.test(rest[cut-1])&&/[\uDC00-\uDFFF]/.test(rest[cut]))cut--;
+  if(!cut){const m=sample.match(/\s+\S*$/);cut=m&&m.index>0?m.index:cap}
+  if(cut>0&&/[\uD800-\uDBFF]/.test(source[pos+cut-1])&&/[\uDC00-\uDFFF]/.test(source[pos+cut]))cut--;
   if(!cut)cut=cap;
-  const part=rest.slice(0,cut).trim();if(part)out.push(part);rest=rest.slice(cut).trimStart();
+  const part=source.slice(pos,pos+cut).trim();if(part)out.push(part);pos+=cut;
+  while(pos<source.length&&/\s/.test(source[pos]))pos++;
  }
  return out;
 }
+// The policy tracks measured synthesis cost in playback seconds (including
+// decoding). Use hysteresis, not a hard 20-second stop/start loop.
+function bufferPolicy(mode='balanced'){
+ const floor=mode==='fast'?0:mode==='smooth'?25:12;
+ const cap=mode==='fast'?45:mode==='smooth'?120:90;
+ let samples=[],seconds=0,wall=0,chars=0,peak=0;
+ return {
+  observe(audioSeconds,wallSeconds,characters){
+   if(!(audioSeconds>0&&wallSeconds>=0))return;
+   seconds+=audioSeconds;wall+=wallSeconds;chars+=Math.max(0,characters||0);
+   samples.push(wallSeconds/audioSeconds);if(samples.length>8)samples.shift();
+   peak=Math.max(peak*.88,wallSeconds);
+  },
+  get ratio(){return seconds?wall/seconds:0},
+  get recent(){return samples.length?Math.max(...samples):0},
+  get observed(){return samples.length},
+  goal(remainingChars=0,recovering=false){
+   // If inference is slower than playback, initial audio must cover the
+   // forecast deficit. A capped stream cannot guarantee this for long docs.
+   const remaining=chars?remainingChars*seconds/chars:0;
+   const ratio=Math.max(this.ratio, this.recent*.85);
+   const deficit=Math.max(0,ratio-1)*remaining;
+   const reserve=Math.max(floor,Math.min(cap,peak*2.5),Math.min(cap,deficit+floor));
+   return Math.min(cap,recovering?Math.max(reserve,20,peak*3):reserve);
+  },
+  watermarks(){const high=Math.min(cap,Math.max(mode==='fast'?30:60,peak*4,this.recent>1?cap:0));return {high,low:high*.55}}
+ };
+}
+function wavHeader(rate,bytes){
+ if(!Number.isInteger(rate)||rate<8000||rate>192000||bytes<0||bytes>0xffffffff-36||bytes%2)throw Error('Invalid or oversized WAV');
+ const h=new ArrayBuffer(44),v=new DataView(h),word=(at,x)=>{for(let i=0;i<x.length;i++)v.setUint8(at+i,x.charCodeAt(i))};
+ word(0,'RIFF');v.setUint32(4,36+bytes,true);word(8,'WAVE');word(12,'fmt ');v.setUint32(16,16,true);v.setUint16(20,1,true);v.setUint16(22,1,true);v.setUint32(24,rate,true);v.setUint32(28,rate*2,true);v.setUint16(32,2,true);v.setUint16(34,16,true);word(36,'data');v.setUint32(40,bytes,true);return h;
+}
+function packPCM(samples){
+ const bytes=new Uint8Array(samples.length*2),v=new DataView(bytes.buffer);
+ for(let i=0;i<samples.length;i++){const x=Math.max(-1,Math.min(1,samples[i]));v.setInt16(i*2,x<0?x*32768:x*32767,true)}
+ return bytes;
+}
+// Full preparation writes PCM incrementally to an origin-private temporary
+// file when possible. Fallback is bounded memory, never unbounded float PCM.
+// Only the final WAV is exposed to the media element; no model runs during playback.
+async function createSpool(storage,{memoryLimit=96*1024*1024,diskLimit=1024*1024*1024}={}){
+ let dir,handle,writer,name,parts=[],bytes=0,rate=0,closed=false,disposed=false;
+ try{
+  if(storage?.getDirectory){
+   dir=await storage.getDirectory();name='tts-temp-'+Date.now()+'-'+Math.random().toString(36).slice(2)+'.wav';
+   handle=await dir.getFileHandle(name,{create:true});writer=await handle.createWritable();await writer.write(new Uint8Array(44));
+  }
+ }catch(e){try{await writer?.abort()}catch{};try{if(dir&&name)await dir.removeEntry(name)}catch{};dir=handle=writer=null}
+ const onDisk=!!writer;
+ const clean=async()=>{if(disposed)return;disposed=true;parts=[];if(writer&&!closed)try{await writer.abort()}catch{};if(dir&&name)try{await dir.removeEntry(name)}catch{}};
+ return {
+  onDisk,get bytes(){return bytes},get rate(){return rate},
+  async append(pcm,sampleRate){
+   if(disposed||closed)throw Error('Audio spool closed');
+   if(rate&&rate!==sampleRate)throw Error('Audio sample rate changed during preparation');
+   rate=sampleRate;const packed=packPCM(pcm);
+   if(bytes+packed.length>(onDisk?diskLimit:memoryLimit))throw Error('Prepared audio exceeds '+(onDisk?'the 1 GiB temporary file limit':'the 96 MiB memory limit')+'. Split the document or use adaptive streaming.');
+   if(writer)await writer.write(packed);else parts.push(packed);bytes+=packed.length;
+  },
+  async finish(){
+   if(disposed||closed||!bytes)throw Error('No prepared audio available');
+   const header=wavHeader(rate,bytes);
+   if(writer){await writer.seek(0);await writer.write(header);await writer.close();closed=true;return handle.getFile()}
+   closed=true;const out=new Blob([header,...parts],{type:'audio/wav'});parts=[];return out;
+  },
+  dispose:clean
+ };
+}
 // Serializes work for a single model; a rejected task never poisons the queue.
 function serial(){let tail=Promise.resolve();return fn=>{const job=tail.then(fn);tail=job.catch(()=>{});return job}}
-const api={prepare,chunks,serial,defaults,codeSpeech,mathSpeech};
+const api={prepare,chunks,serial,defaults,codeSpeech,mathSpeech,bufferPolicy,wavHeader,packPCM,createSpool};
 if(typeof module==='object'&&module.exports)module.exports=api;else root.MarkdownSpeech=api;
 })(typeof globalThis!=='undefined'?globalThis:this);
