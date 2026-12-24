@@ -2073,6 +2073,11 @@ async function inspectVideoFPS(file) {
     el.addEventListener('error', () => {
       if (!el.error || !segments.includes(seg)) return;
       seg.decodeFailed = true;
+      if (seg.proxyUrl) {
+        URL.revokeObjectURL(seg.proxyUrl);
+        seg.proxyUrl = null;
+        codecStatus.textContent = 'The selected MP4 proxy is also unsupported or corrupt. Make sure FFmpeg encoded H.264/AAC, then select a new MP4.';
+      }
       if (el === video) refreshFPSField();
       renderClipList();
       refreshCodecPanel();
