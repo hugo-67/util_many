@@ -56,6 +56,7 @@ Key Features:
 - Local draft autosave in IndexedDB per video or set of clips (name + size + modified time); explicit
   Restore/Discard when a draft is found. Only annotations are stored, never video.
 - Save the current frame as a full-resolution PNG, with or without annotations.
+- Unsupported HEVC/MKV clips: attach a compatible MP4 proxy or opt in to browser-based FFmpeg WebAssembly conversion. Original source filename and FPS metadata are retained.
 
 Usage Instructions:
 - Open the HTML file in a browser, load or drop a video, check the FPS indicator.
@@ -210,6 +211,18 @@ Maintenance Notes:
   <h2>Video Frame Annotator</h2>
   <p class="hint">Local files only, nothing is uploaded. Load or drop a video, pick a mode and click or drag on the frame. Press <kbd>?</kbd> for shortcuts, or open "Teach Me!" at the bottom.</p>
 
+  <section id="codecPanel" class="panel hidden" aria-label="Unsupported video">
+    <strong id="codecTitle">Video format is not supported by this browser</strong>
+    <p class="hint">For HEVC/H.265 MKV (including μ-law audio), use a compatible MP4 proxy. Your original filename, annotations, and source FPS remain attached to the original file. For smaller files, you can attempt slower local WebAssembly conversion.</p>
+    <div class="row">
+      <label>MP4 proxy <input id="proxyInput" type="file" accept=".mp4,video/mp4" /></label>
+      <button type="button" id="nativeConvertBtn">Copy FFmpeg conversion command</button>
+      <button type="button" id="wasmConvertBtn">Convert in browser (experimental)</button>
+      <button type="button" id="cancelWasmBtn" class="hidden">Cancel</button>
+    </div>
+    <p id="codecStatus" class="hint" role="status" aria-live="polite"></p>
+    <p class="hint">For large 4K files, run the FFmpeg command in your terminal alongside the original video, then select the resulting <code>.compatible.mp4</code> proxy. Conversion must keep the same frame rate, duration, resolution and frame order.</p>
+  </section>
   <section class="panel" aria-label="Video and playback">
     <div class="row">
       <label title="Choose one video, or several to join into one timeline; you can arrange their order before they load">Video <input id="fileInput" type="file" multiple accept="video/*,.mkv,.avi,.mov,.mxf,.wmv,.flv,.mts,.m2ts,.ts,.vob" /></label>
@@ -425,6 +438,8 @@ Maintenance Notes:
   // Standalone video frame annotator. See the Programmer Reference Summary at the top.
   const $ = id => document.getElementById(id);
   const fileInput = $('fileInput');
+  const codecPanel = $('codecPanel'), codecTitle = $('codecTitle'), codecStatus = $('codecStatus');
+  const proxyInput = $('proxyInput'), nativeConvertBtn = $('nativeConvertBtn'), wasmConvertBtn = $('wasmConvertBtn'), cancelWasmBtn = $('cancelWasmBtn');
   const volumeInput = $('volumeInput'), volumeLabel = $('volumeLabel'), clipOrderDialog = $('clipOrderDialog');
   const clipPanel = $('clipPanel'), clipList = $('clipList');
   let video = $('video');            // the active clip's <video> element
@@ -1839,6 +1854,142 @@ async function inspectVideoFPS(file) {
     videoInfo.textContent = parts.filter(Boolean).join(' · ');
   }
 
+  // A compatible MP4 proxy changes only playback, not source identity or timing metadata.
+  let conversion = null;
+  const unsupportedClip = () => (activeSeg && activeSeg.decodeFailed && !activeSeg.proxyUrl ? activeSeg : null)
+    || segments.find(seg => seg.decodeFailed && !seg.proxyUrl);
+  function refreshCodecPanel() {
+    const seg = unsupportedClip();
+    codecPanel.classList.toggle('hidden', !seg && !conversion);
+    codecTitle.textContent = seg ? 'Unsupported encoding: ' + seg.name : 'Converting locally…';
+    proxyInput.disabled = !seg || !!conversion;
+    nativeConvertBtn.disabled = !seg || !!conversion;
+    wasmConvertBtn.disabled = !seg || !!conversion;
+    cancelWasmBtn.classList.toggle('hidden', !conversion);
+  }
+  function applyProxy(seg, blob) {
+    if (!segments.includes(seg)) return;
+    const url = URL.createObjectURL(blob);
+    if (seg.proxyUrl) URL.revokeObjectURL(seg.proxyUrl);
+    seg.proxyUrl = url;
+    seg.decodeFailed = false;
+    seg.el.pause();
+    seg.el.src = url;
+    seg.el.load();
+    refreshCodecPanel();
+    setStatus('Compatible MP4 proxy selected for ' + seg.name +
+      '; annotations will retain the original source filename. Verify FPS, duration and dimensions.', 'ok');
+  }
+  proxyInput.addEventListener('change', () => {
+    const seg = unsupportedClip(), file = proxyInput.files[0];
+    proxyInput.value = '';
+    if (seg && file) applyProxy(seg, file);
+  });
+  const quoteShell = v => "'" + v.replace(/'/g, "'\\''") + "'";
+  nativeConvertBtn.addEventListener('click', () => {
+    const seg = unsupportedClip();
+    if (!seg) return;
+    const out = seg.name.replace(/\.[^.]+$/, '') + '.compatible.mp4';
+    const cmd = 'ffmpeg -i ' + quoteShell(seg.name) +
+      ' -map 0:v:0 -map 0:a:0? -c:v libx264 -preset veryfast -crf 18 -pix_fmt yuv420p' +
+      ' -c:a aac -b:a 128k -fps_mode passthrough -movflags +faststart ' + quoteShell(out);
+    if (!navigator.clipboard || !navigator.clipboard.writeText) {
+      codecStatus.textContent = 'Run this command: ' + cmd;
+      return;
+    }
+    navigator.clipboard.writeText(cmd).then(
+      () => { codecStatus.textContent = 'FFmpeg command copied. Run it in the folder containing the source video.'; },
+      () => { codecStatus.textContent = 'Copy and run this command: ' + cmd; });
+  });
+
+  async function blobFromNetwork(url, type) {
+    const response = await fetch(url);
+    if (!response.ok) throw new Error('FFmpeg runtime download failed (' + response.status + ')');
+    return URL.createObjectURL(new Blob([await response.arrayBuffer()], { type }));
+  }
+  async function initializeBrowserFFmpeg(task) {
+    // UMD library + single-thread core; no cross-origin isolation requirements.
+    const pkg = 'https://cdn.jsdelivr.net/npm/@ffmpeg/ffmpeg@0.12.15/dist/umd/';
+    const core = 'https://cdn.jsdelivr.net/npm/@ffmpeg/core@0.12.10/dist/umd/';
+    if (!window.FFmpegWASM) await new Promise((resolve, reject) => {
+      const script = document.createElement('script');
+      script.src = pkg + 'ffmpeg.js';
+      script.onload = resolve;
+      script.onerror = () => reject(new Error('Could not download the FFmpeg library.'));
+      document.head.appendChild(script);
+    });
+    if (!window.FFmpegWASM?.FFmpeg) throw new Error('FFmpeg library failed to initialize.');
+    const ff = new window.FFmpegWASM.FFmpeg();
+    task.ff = ff;
+    let worker = null;
+    // Different ffmpeg.wasm UMD releases use different webpack worker chunk IDs.
+    for (const filename of ['814.ffmpeg.js', '43.ffmpeg.js']) {
+      try { worker = await blobFromNetwork(pkg + filename, 'text/javascript'); break; }
+      catch (_) { /* Try next chunk name. */ }
+    }
+    if (!worker) throw new Error('FFmpeg browser worker could not be downloaded.');
+    task.urls.push(worker);
+    const coreURL = await blobFromNetwork(core + 'ffmpeg-core.js', 'text/javascript');
+    task.urls.push(coreURL);
+    const wasmURL = await blobFromNetwork(core + 'ffmpeg-core.wasm', 'application/wasm');
+    task.urls.push(wasmURL);
+    await ff.load({ classWorkerURL: worker, coreURL, wasmURL });
+    return ff;
+  }
+  wasmConvertBtn.addEventListener('click', async () => {
+    const seg = unsupportedClip();
+    if (!seg || conversion) return;
+    if (location.protocol === 'file:') {
+      codecStatus.textContent = 'To convert in-browser, serve this page with python3 -m http.server 8000, open http://localhost:8000/video_frame_annotator.html, and try again. Or use the FFmpeg command.';
+      return;
+    }
+    if (seg.file.size > 800 * 1024 * 1024) {
+      codecStatus.textContent = 'This video is too large for reliable in-browser conversion. Use the native FFmpeg command.';
+      return;
+    }
+    if (!confirm('Transcode this file locally in the browser? 4K HEVC conversion can be very slow and exceed available memory. Native FFmpeg is recommended.')) return;
+    const task = { seg, cancelled: false, ff: null, urls: [] };
+    conversion = task;
+    refreshCodecPanel();
+    codecStatus.textContent = 'Downloading FFmpeg WebAssembly components…';
+    try {
+      const ff = await initializeBrowserFFmpeg(task);
+      if (task.cancelled) return;
+      ff.on('progress', ({ progress }) => {
+        if (Number.isFinite(progress) && !task.cancelled)
+          codecStatus.textContent = 'Converting locally… ' + Math.max(0, Math.min(99, Math.round(progress * 100))) + '% (approximate)';
+      });
+      codecStatus.textContent = 'Reading source into browser memory…';
+      await ff.writeFile('input.mkv', new Uint8Array(await seg.file.arrayBuffer()));
+      if (task.cancelled) return;
+      codecStatus.textContent = 'Transcoding HEVC to browser-compatible H.264/AAC…';
+      const exit = await ff.exec(['-i', 'input.mkv', '-map', '0:v:0', '-map', '0:a:0?',
+        '-c:v', 'libx264', '-preset', 'ultrafast', '-crf', '20', '-pix_fmt', 'yuv420p',
+        '-c:a', 'aac', '-b:a', '128k', '-threads', '1', '-movflags', '+faststart', 'proxy.mp4']);
+      if (task.cancelled) return;
+      if (exit !== 0) throw new Error('FFmpeg returned exit code ' + exit);
+      const result = await ff.readFile('proxy.mp4');
+      if (task.cancelled) return;
+      applyProxy(seg, new Blob([result], { type: 'video/mp4' }));
+      codecStatus.textContent = 'Local transcoding finished. Verify FPS, dimensions and frame timing before annotating.';
+    } catch (err) {
+      if (!task.cancelled) codecStatus.textContent = 'Browser conversion failed: ' + err.message + '. Use native FFmpeg and select its MP4 output.';
+    } finally {
+      if (task.ff) { try { task.ff.terminate(); } catch (_) {} }
+      task.urls.forEach(URL.revokeObjectURL);
+      if (conversion === task) conversion = null;
+      refreshCodecPanel();
+    }
+  });
+  cancelWasmBtn.addEventListener('click', () => {
+    if (!conversion) return;
+    conversion.cancelled = true;
+    if (conversion.ff) { try { conversion.ff.terminate(); } catch (_) {} }
+    codecStatus.textContent = 'Browser conversion cancelled.';
+    conversion = null;
+    refreshCodecPanel();
+  });
+
   function createSegment(file) {
     let key = [file.name, file.size, file.lastModified].join('|');
     // The same file added twice still needs its own identity on the timeline.
@@ -1849,7 +2000,7 @@ async function inspectVideoFPS(file) {
     el.preload = 'auto';
     el.style.display = 'none';
     placeholderVideo.parentNode.appendChild(el);
-    const seg = { key, name: file.name, file, el, url: URL.createObjectURL(file), fpsUser: null, fpsDetected: null, fpsInfo: null, fpsPending: true, probing: false, startFrame: 0, frames: 0, startTime: 0 };
+    const seg = { key, name: file.name, file, el, url: URL.createObjectURL(file), proxyUrl: null, decodeFailed: false, fpsUser: null, fpsDetected: null, fpsInfo: null, fpsPending: true, probing: false, startFrame: 0, frames: 0, startTime: 0 };
     attachClipEvents(seg);
     setupSegmentAudio(seg);
     el.src = seg.url;
@@ -1863,6 +2014,7 @@ async function inspectVideoFPS(file) {
     try { seg.el.load(); } catch (_) { /* ignore */ }
     seg.el.remove();
     URL.revokeObjectURL(seg.url);
+    if (seg.proxyUrl) URL.revokeObjectURL(seg.proxyUrl);
     if (lastDrawnEl === seg.el) lastDrawnEl = null;
   }
 
@@ -1874,6 +2026,7 @@ async function inspectVideoFPS(file) {
     if (prev && !prev.el.paused && !prev.probing) prev.el.pause();
     activeSeg = seg;
     video = seg.el;
+    refreshCodecPanel();
     video.playbackRate = Number(speedSelect.value) || 1;
     updateSegmentGains();
     seekTargetFrame = null; pendingSeekTime = null; mediaTimeHint = null;
@@ -1898,6 +2051,8 @@ async function inspectVideoFPS(file) {
     const isActive = () => el === video && !seg.probing;
     el.addEventListener('loadedmetadata', () => {
       if (!segments.includes(seg)) return;
+      seg.decodeFailed = false;
+      refreshCodecPanel();
       relayout();
       if (el === video) { resetZoom(); layoutCanvas(true); }
       preloadNext();
@@ -1917,10 +2072,11 @@ async function inspectVideoFPS(file) {
     });
     el.addEventListener('error', () => {
       if (!el.error || !segments.includes(seg)) return;
-      seg.fpsPending = false;
+      seg.decodeFailed = true;
       if (el === video) refreshFPSField();
       renderClipList();
-      setStatus(`The browser cannot decode ${seg.name}. FPS metadata may still be readable. Convert the video to a browser-supported codec/container to annotate it.`, 'error');
+      refreshCodecPanel();
+      setStatus(`The browser cannot decode ${seg.name}. Use the compatible MP4 proxy or conversion options above.`, 'error');
     });
     el.addEventListener('play', () => { if (isActive()) onPlay(); });
     el.addEventListener('pause', () => { if (isActive()) onPause(); });
@@ -1977,7 +2133,9 @@ async function inspectVideoFPS(file) {
       if (activeSeg && !video.paused) video.pause();
       fpsLoadSequence++;
       fpsQueue.length = 0;
+      if (conversion) cancelWasmBtn.click();
       for (const s of segments.splice(0)) disposeSegment(s);
+      refreshCodecPanel();
       activeSeg = null;
       video = placeholderVideo;
       lastDrawnEl = null;
@@ -1989,6 +2147,7 @@ async function inspectVideoFPS(file) {
     }
     const added = files.map(createSegment);
     segments.push(...added);
+    refreshCodecPanel();
     uploadedFilename = segments[0].name;
     computeLayout();
     if (!activeSeg) activateSegment(segments[0]);
@@ -3972,6 +4131,7 @@ async function inspectVideoFPS(file) {
   // Small inspection / automation API (also used by tests).
   window.videoAnnotator = {
     markers, tagMap, view,
+    applyProxy, get unsupportedClips() { return segments.filter(s => s.decodeFailed && !s.proxyUrl).map(s => s.name); },
     get selection() { return selection; },
     getCurrentFrameIndex, seekToFrame, estimateFPS, totalFrames,
     addMarker(frame, m) { const n = normalizeMarker(m); if (!n) return null; stampNewMarker(n, n.tag || null); addMarkers(frame, [n]); return n; },
@@ -4012,6 +4172,7 @@ async function inspectVideoFPS(file) {
       <h3>Detailed instructions</h3>
       <p><strong>Loading a video:</strong> Use the file picker or drop the file. Nothing leaves your computer. Loading another video keeps the current markers, so use Clear All if they belong to the old video.</p>
       <p><strong>Joining several videos:</strong> Choose several files at once with the Video picker, or drop them on the page. The "Arrange videos" pop-up lists them in name order (so <code>part2</code> comes before <code>part10</code>) with each one's length, size and a bar showing its share of the timeline. Drag rows or use ↑ ↓ to set the order, ✕ to leave one out, and "Sort by file name" to start over. When videos are already loaded, the pop-up lists them too: "Concatenate (keep current)" adds the new ones where you placed them and keeps your markers on their own clips, while "Replace (use new files)" starts a fresh timeline with only the new ones. Enter chooses the highlighted button and Escape cancels. The videos play as one seamless timeline: frame numbers, the slider, the marker timeline and playback run straight across from one clip to the next. The Clips list shows where each clip sits; click a name to jump to it, use ↑ ↓ to change the order, or ✕ to remove a clip (its markers are deleted after you confirm). Each clip keeps its own FPS and picture size; the FPS box shows and edits the clip on screen. When clip lengths or order change, every marker stays on the same frame of its own clip, and undo history is cleared because frame numbers have moved. Hover the marker timeline to see which clip and source frame a block belongs to.</p>
+      <p><strong>HEVC / H.265 MKV support:</strong> If your browser cannot decode the source, the video recovery panel appears above the player. On large or 4K recordings, use “Copy FFmpeg conversion command”, execute it with FFmpeg in the same directory as the source video, and select the resulting <code>.compatible.mp4</code> with “MP4 proxy”. The proxy needs the same frame rate, duration, resolution and frame order as the source; annotation exports continue using the original video filename. For smaller clips you can try conversion directly in the browser, which downloads FFmpeg WebAssembly but never uploads your video. To use WebAssembly, serve this HTML via HTTP such as <code>python3 -m http.server 8000</code> instead of opening it via <code>file://</code>. 4K browser conversion can run out of memory; native FFmpeg is more dependable.</p>
       <p><strong>FPS:</strong> A ✓ means the FPS came from reliable timing metadata. ⚠ means it is variable, estimated or unknown (25 is only a fallback). The FPS field can always be edited (press Enter or leave the box to apply it; clear it to go back to the detected value); frame numbers and exported times follow it.</p>
       <p><strong>Navigating:</strong> "Step" sets how many frames Prev/Next, the arrow keys and the wheel move (Shift+arrow moves 10 steps). ⏮ / ⏭ (Home / End) jump to the first or last frame. "◀ Marked" / "Marked ▶" ([ and ]) jump to the previous or next frame that has markers. Hover the marker timeline to see what is in each block and click it to jump. Scroll left or right over the video or the timeline to scrub: a trackpad swipe, a Magic Mouse swipe, a tilt wheel or Shift+wheel all work. Up/down scrolling steps frames as well; click the 🔓 beside the timeline to lock it (🔒) so up/down scrolls the page and only left/right scrubs. Hover the Time to see it in seconds; right-click the Time to copy the seconds, or the Frame number to copy the frame number. Space plays and pauses, at the speed you choose. The slider and marker timeline sit right above the video. Volume goes up to 400%: above 100% quiet videos are amplified, with a limiter so loud parts do not distort (double-click the slider to reset it to 100%).</p>
       <p><strong>Drawing:</strong></p>
