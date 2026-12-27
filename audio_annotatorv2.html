@@ -60,7 +60,8 @@ whole-timeline TXT or a single stored ZIP of per-recording TXT files; labels
 crossing file boundaries are split in those per-recording copies.
 Imports offer bracket-prefix extraction before keyword discovery; explicit extracted
 keys win over later keyword/batch rules. CSV offers raw and spreadsheet-safe formats.
-The first audio load of a page session opens fitted to the whole recording.
+New or replaced audio opens fitted to the whole recording. Adding files keeps the
+view and cursor on the same audio, unless everything was already in view (refit).
 Horizontal scrolling scrubs time; hold left click for 600 ms to jump; double-click
 an annotation cell to edit its field. F2/Enter and Edit remain available. The annotation table has an adjustable page size.
 Audacity/Raven exports optionally prefix labels with the current tag display name
@@ -4203,13 +4204,36 @@ self.onmessage = async ({ data: m }) => {
         }
         return values;
     }
+    // Remember the view as (recording, local time) so that adding or reordering
+    // files keeps the same audio on screen. Returns null when the old view has
+    // no meaning in the new list, or already showed everything: fit instead.
+    function captureAudioView(files) {
+        if (!app.meta || app.span >= app.meta.duration * (1 - 1e-9)) return null;
+        const parts = recordingParts();
+        const locate = time => {
+            const index = partIndexAtTime(time, parts);
+            return { file: app.files[index], offset: time - parts[index].start };
+        };
+        const center = locate(app.start + app.span / 2), cursor = locate(app.cursor);
+        return files.includes(center.file) ? { center, cursor, span: app.span } : null;
+    }
+    function restoreAudioView(view) {
+        if (!view) { setView(0, app.meta.duration); return; }
+        const parts = recordingParts();
+        const globalTime = ({ file, offset }) => {
+            const index = app.files.indexOf(file);
+            return index < 0 ? null : parts[index].start + offset;
+        };
+        app.cursor = clamp(globalTime(view.cursor) ?? 0, 0, app.meta.duration);
+        setView(globalTime(view.center) - view.span / 2, view.span);
+    }
     async function loadAudio(files, preserveAnnotations = false) {
         files = Array.isArray(files) ? files : [files];
         if (!files.length || files.length > 512 || files.some(file => !(file instanceof File)))
             throw Error('Choose 1–512 audio files.');
         if (app.dirty && !preserveAnnotations && !confirm('Discard unexported annotation changes and load different recordings?'))
             return false;
-        const file = files[0];
+        const file = files[0], previousView = captureAudioView(files);
         resetDraftState();
         app.highlight = app.highlightAnchor = null;
         updateHighlightInfo();
@@ -4339,10 +4363,7 @@ self.onmessage = async ({ data: m }) => {
             $('outputInfo').textContent = 'Native analysis: ' + meta.sampleRate.toLocaleString() + ' Hz. Press Play to initialize playback output.';
             ready(true);
             updateFreqControls();
-            // The first successful load of this page session shows everything,
-            // like Fit recording. Later loads keep the short initial window.
-            setView(0, app.initialFitDone ? app.span : meta.duration);
-            app.initialFitDone = true;
+            restoreAudioView(previousView);
             updateTransport();
             status('Ready. Audio stays on this device; export annotations for a portable backup.' + (preserveAnnotations ? ' Existing annotations retained at their original times.' : ''));
             restoreOverview().catch(report);
