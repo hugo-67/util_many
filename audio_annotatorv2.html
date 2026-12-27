@@ -51,7 +51,8 @@ format supports them. Raven Begin File and File Offset map to the current
 reordered or subset recording playlist; unknown filenames are reported and
 excluded. Tables without File Offset (one table per recording) are detected and
 placed at zero-based times inside the recording named by Begin File or by the table
-filename. Several Raven tables dropped together become one import with one dialog.
+filename. If their time reference is unclear, the dialog warns and offers a choice
+of reference instead of rejecting the table. Several Raven tables dropped together become one import with one dialog.
 An empty Notes column falls back to Type for labels. Imported Raven custom columns and peak measurements round-trip via
 JSON/CSV. File-relative Audacity labels can be assigned automatically from a
 matching filename or explicitly to a recording. Audacity exports can be one
@@ -245,7 +246,7 @@ Y-axis scales: Linear, Logarithmic, Mel, Bark, ERB and Period. The same\ntransfo
 #importChoiceDialog .import-warning{background:#fff5df;border-left:3px solid #b9781b;padding:7px 10px;white-space:pre-line}
 #importChoiceDialog .import-error{color:#ac2631;font-weight:600}
 #importChoiceDialog .import-base-row{display:flex;flex-wrap:wrap;gap:12px;align-items:end;margin-top:8px}
-#importAudioScopeRow[hidden]{display:none}
+#importAudioScopeRow[hidden],#importRavenTimesRow[hidden]{display:none}
 #importChoiceDialog .import-base-row label{display:flex;flex-direction:column;gap:3px;min-width:0}
 #importChoiceDialog .import-base-row input[type=text]{width:min(280px,55vw)}
 #importChoiceDialog input[type=color]{width:42px;height:29px;padding:2px;cursor:pointer}
@@ -360,7 +361,7 @@ Y-axis scales: Linear, Logarithmic, Mel, Bark, ERB and Period. The same\ntransfo
 </div>
 <details class="panel"><summary>Concatenating audio recordings</summary><p>Choose or drop several WAV/FLAC files to preview a naturally filename-sorted playlist. The dialog shows per-file duration, size, sample rate, format and channels; longer recordings have longer bars. Drag rows, use ↑/↓, sort again, or remove a row with ×. Concatenate includes retained current recordings and new ones; Replace uses only newly chosen recordings, replacing the old audio. Enter selects Replace (multiple new files become one timeline); Escape cancels. A single file in an empty annotator opens directly.</p><p>Audio is read from the original files on demand, never written to a combined recording. Concatenation requires the <strong>same native sample rate</strong> throughout to preserve exact samples, FFT frequency analysis and ultrasound; differently sampled recordings must be converted first. Different channel counts are allowed: physical channel indices remain fixed, absent channels display silence, and playback averages only present selected channels. Boundaries appear on each plot and in a proportional, clickable audio bar. Appending without reordering/removing old recordings retains their existing annotation times; rearranging the existing timeline requires confirmation before clearing unsaved annotations. No merged WAV/FLAC file is exported.</p></details>
 <details class="panel"><summary>Raven, Audacity, JSON and CSV across multiple recordings</summary>
-<p><strong>Raven Pro:</strong> Import a <code>*.selections.txt</code> or TSV selection table (including tables containing multiple <code>Begin File</code> values). The importer matches each audio filename case-insensitively, also accepting converted WAV/FLAC files with the same stem. <code>File Offset (s)</code> positions each selection inside its matched recording, regardless of the original Raven sound-window time and the order of the currently concatenated files. To import one table per recording, drop all audio files first, then drop all the tables together: they are combined into one import. Tables without <code>File Offset (s)</code> whose times start at 0 in each recording are placed using <code>Begin File</code>, or the table’s own filename if that column is absent. If Notes is empty, the <code>Type</code> column is used as the label. Unmatched filenames and their row counts are reported before import; those rows are not imported. If filenames are duplicated and ambiguous, the rows cannot be matched safely. Channel numbers are converted from Raven’s one-based numbering to this app’s zero-based markers. Notes and extra Raven annotation/measurement columns are preserved through JSON/CSV round trips. Export produces Raven’s seven required columns first, with filename, offset, Notes and other fields. Browser security prevents discovering the current files’ absolute paths, so newly exported <code>Begin Path</code> is blank unless the marker retained a matching original Raven path. All-channel markers are expanded into one Raven row per physical channel. Raven does not preserve tag colors or internal marker IDs; use JSON/CSV for full backups. This is Raven <em>Pro selection-table text</em>, not Raven Expedition’s separate <code>.raventable</code> JSON format.</p>
+<p><strong>Raven Pro:</strong> Import a <code>*.selections.txt</code> or TSV selection table (including tables containing multiple <code>Begin File</code> values). The importer matches each audio filename case-insensitively, also accepting converted WAV/FLAC files with the same stem. <code>File Offset (s)</code> positions each selection inside its matched recording, regardless of the original Raven sound-window time and the order of the currently concatenated files. To import one table per recording, drop all audio files first, then drop all the tables together: they are combined into one import. Tables without <code>File Offset (s)</code> whose times start at 0 in each recording are placed using <code>Begin File</code>, or the table’s own filename if that column is absent. If it is unclear where a table’s times start from, the import dialog warns you, preselects a best guess and lets you choose the start of each recording or of the whole timeline. If Notes is empty, the <code>Type</code> column is used as the label. Unmatched filenames and their row counts are reported before import; those rows are not imported. If filenames are duplicated and ambiguous, the rows cannot be matched safely. Channel numbers are converted from Raven’s one-based numbering to this app’s zero-based markers. Notes and extra Raven annotation/measurement columns are preserved through JSON/CSV round trips. Export produces Raven’s seven required columns first, with filename, offset, Notes and other fields. Browser security prevents discovering the current files’ absolute paths, so newly exported <code>Begin Path</code> is blank unless the marker retained a matching original Raven path. All-channel markers are expanded into one Raven row per physical channel. Raven does not preserve tag colors or internal marker IDs; use JSON/CSV for full backups. This is Raven <em>Pro selection-table text</em>, not Raven Expedition’s separate <code>.raventable</code> JSON format.</p>
 <p><strong>Audacity:</strong> For a single recording’s label TXT, the import dialog automatically suggests a matching audio filename and lets you choose that recording’s local zero-based times. If the TXT has no matching name, it defaults to the whole concatenated timeline; change the dropdown to assign it to a particular recording. Extended TXT supports spectral frequency lines, while Standard exports times only. Export Whole timeline as one TXT, or choose One TXT per recording to download a single ZIP of appropriately named Audacity label files; time ranges crossing recording joins are split at the boundary. Audacity TXT cannot retain recording filenames within its content, channel metadata, tag styles or multiline labels.</p><p><strong>Tag names in text exports:</strong> When any marker has a tag name, both Audacity and Raven offer to prefix labels with the current display name (for example <code>[Click] Echolocation</code>), with optional brackets. No leaves labels unchanged; Cancel stops the export. On import, a first-stage dialog offers to restore leading bracketed prefixes as structured tags before the existing keyword recommendations. JSON/CSV retain structured tags.</p>
 <p><strong>JSON/CSV:</strong> These formats retain annotation IDs, channel scopes, tag definitions, source visibility, Raven custom columns and recording-relative offsets. Import automatically rebases labels when the same recordings are loaded in a different order or only a subset is loaded. Unmatched rows are explicitly listed and excluded. A selection crossing a changed file boundary is rejected instead of silently landing on the wrong audio. All imports use Merge, Replace or Stack and can be undone.</p><p><strong>Local autosave:</strong> drafts are stored in this browser after 30 seconds without edits, at least 60 seconds between successful saves, or after about two minutes of continuous edits when idle enough. Playback, imports, overview building and hidden tabs defer saving. Reopen the same ordered audio files to restore a saved draft; restore or discard it before new autosaves resume. Browser storage can be cleared or unavailable; export JSON/CSV for durable backups. Default recovery matching uses file metadata, not audio contents. Optional sampled recording fingerprints are disabled in code by default to avoid network/HDD reads; saved overview lookup is also opt-in. Optional sample indices represent nearest native samples; original seconds are retained.</p>
 </details>
@@ -460,6 +461,7 @@ Y-axis scales: Linear, Logarithmic, Mel, Bark, ERB and Period. The same\ntransfo
 <dialog id="importChoiceDialog" aria-labelledby="importChoiceTitle">
 <strong id="importChoiceTitle">Choose how to import labels</strong>
 <p id="importChoiceSummary" class="hint"></p>
+<div id="importRavenTimesRow" class="import-base-row" hidden><label>Raven times start from<select id="importRavenTimes" aria-label="Raven time reference"></select></label><p class="hint">Applies only to the uncertain tables listed in the warning below. If labels land in the wrong place, Undo and import again with another choice.</p></div>
 <div id="importAudioScopeRow" class="import-base-row" hidden><label>Audacity label time reference<select id="importAudioScope" aria-label="Audacity time reference"></select></label><p id="importAudioScopeHint" class="hint"></p></div>
 <p class="hint">Merge overlays labels; Replace removes existing labels, tags and tracks (undoable); Stack adds a synchronized label row. Tagging below is optional, and nothing is tagged automatically.</p>
 <p id="importChoiceWarning" class="import-warning" role="note" hidden></p>
@@ -6350,44 +6352,49 @@ self.onmessage = async ({ data: m }) => {
     }
     // Without File Offset, Begin Time may be local to each recording (one table
     // per audio file) or relative to a multi-file sound window. Decide once for
-    // the whole table. Returns { local, partIndex }: partIndex is the recording
-    // for local rows that have no Begin File.
+    // the whole table. partIndex locates local rows that have no Begin File.
+    // A nonempty reason means local is only a best guess: the import dialog then
+    // warns and lets the user choose the time reference instead of rejecting.
     async function ravenTimeBase(input, headings, tableName, parts, epoch, serial) {
-        const timeline = { local: false, partIndex: -1 };
-        if (parts.length < 2) return timeline;
         const column = Object.fromEntries(headings.map((h, i) => [h, i])), ranges = new Map(), matches = new Map();
-        let header = true, fitsTimeline = true;
+        const total = app.meta.duration, named = parts.length === 1 ? 0 : ravenTableRecording(tableName, parts);
+        let header = true, localMisses = 0, timelineMisses = 0;
         for await (const { line, number } of audacityLines(input, epoch, serial)) {
             if (header) { header = false; continue; }
             const values = line.split('\t');
-            if (values.length !== headings.length) continue; // Reported by the main pass.
+            if (values.length !== headings.length || values[column['File Offset (s)']]) continue;
             const start = ravenNumber(values[column['Begin Time (s)']], 'Begin Time (s)', number);
             const end = ravenNumber(values[column['End Time (s)']], 'End Time (s)', number);
             const name = values[column['Begin File']] || basename(values[column['Begin Path']]);
             const key = filenameKey(name), range = ranges.get(key);
             if (!range) {
                 ranges.set(key, { start, end });
-                matches.set(key, name ? matchRecording(name, parts).index : -1);
+                matches.set(key, name ? matchRecording(name, parts).index : named);
             }
             else { range.start = Math.min(range.start, start); range.end = Math.max(range.end, end); }
             const index = matches.get(key);
-            if (index >= 0 && partIndexAtTime(start, parts) !== index) fitsTimeline = false;
+            if (index >= 0 && end > parts[index].duration + 1e-3) localMisses++;
+            if (end > total + 1e-3 || name && index >= 0 && partIndexAtTime(start, parts) !== index) timelineMisses++;
         }
-        const named = ravenTableRecording(tableName, parts);
-        const fits = (range, index) => index < 0 || range.end <= parts[index].duration + 1e-3;
+        const base = (local, reason = '') => ({ local, partIndex: named, reason });
+        const unfit = 'some times fit neither the matching recording nor the whole timeline';
+        if (parts.length === 1 && ranges.size === 1)
+            return base(false, localMisses ? 'some times run past the end of the loaded recording' : '');
         if (ranges.has('')) {
-            // No audio filename in the rows: use the table's own filename.
-            return ranges.size === 1 && named >= 0 && fits(ranges.get(''), named) ?
-                { local: true, partIndex: named } : timeline;
+            if (ranges.size > 1) return base(false, 'some rows do not name their audio file');
+            if (named < 0) return base(false, 'neither its rows nor its filename identify a loaded recording');
+            return localMisses ? base(false, 'some times run past the end of ' + parts[named].name) : base(true);
         }
-        if (![...ranges].every(([key, range]) => fits(range, matches.get(key)))) return timeline;
         if (ranges.size === 1) {
             // A table named after a different loaded recording was probably saved
             // from a multi-file window (Raven names it after the first file).
             const index = [...matches.values()][0];
-            return { local: named < 0 || named === index, partIndex: -1 };
+            if (index < 0) return base(false); // Every row is reported as unmatched.
+            if (localMisses) return timelineMisses ? base(localMisses <= timelineMisses, unfit) : base(false);
+            if (named === index) return base(true);
+            if (named < 0) return base(true, 'its filename does not match the recording named in its rows');
+            return timelineMisses ? base(true, 'it is named after a different recording than its rows') : base(false);
         }
-        if (fitsTimeline) return timeline;
         // Recordings never overlap in a shared window; overlapping times prove
         // that each file's times restart at zero.
         const sorted = [...ranges.values()].sort((a, b) => a.start - b.start);
@@ -6396,7 +6403,24 @@ self.onmessage = async ({ data: m }) => {
             if (range.start < last - 1e-3) overlaps = true;
             last = Math.max(last, range.end);
         }
-        return { local: overlaps, partIndex: -1 };
+        if (overlaps && !localMisses) return base(true);
+        if (!timelineMisses) return base(false, localMisses ? '' : 'its times fit both possible time references');
+        return base(localMisses <= timelineMisses, localMisses ? unfit :
+            'it covers several recordings and its times do not match the loaded timeline');
+    }
+    // Apply the chosen time reference to rows from uncertain tables only.
+    function resolveRavenTimes(data, choice) {
+        const markers = [];
+        let excluded = 0, trimmed = 0;
+        for (const marker of data.markers) {
+            const times = data.ravenTimes.get(marker.id);
+            if (!times) { markers.push(marker); continue; }
+            const position = times[choice === 'guess' ? times.guess : choice];
+            if (!position) { excluded++; continue; }
+            if (position.trimmed) trimmed++;
+            markers.push({ ...marker, start: position.start, end: position.end });
+        }
+        return { markers, excluded, trimmed };
     }
     async function parseRavenSelectionTable(input, epoch = app.loadEpoch, serial = app.importSerial, allowUnmatched = false) {
         if ((typeof input === 'string' ? input.length : input.size) > MAX_IMPORT_BYTES)
@@ -6416,9 +6440,14 @@ self.onmessage = async ({ data: m }) => {
             throw Error('Raven selection table has too many custom columns.');
         const parts = recordingParts(), markers = [], unmatched = new Map(), matchCache = new Map(), createdAt = new Date().toISOString();
         const idPrefix = uid() + '-';
-        const timeBase = headings.includes('File Offset (s)') ? { local: false, partIndex: -1 } :
-            await ravenTimeBase(input, headings, input.name || '', parts, epoch, serial);
-        let matchedRows = 0, skippedRows = 0;
+        const ravenTimes = new Map(), total = app.meta.duration;
+        // null: starts after the audio. Rounded ends may pass it by under 1 ms.
+        const place = (origin, start, end, limit) => {
+            const from = origin + start, to = origin + end;
+            return from > limit || from === limit && end > start ? null :
+                { start: from, end: Math.min(limit, to), trimmed: to > limit + 1e-3 };
+        };
+        let timeBase = null, matchedRows = 0, skippedRows = 0, outsideRows = 0;
         for await (const { line, number: rowNumber } of lines) {
             if (!line) throw Error('Raven row ' + rowNumber + ': blank lines are not allowed.');
             const values = line.split('\t');
@@ -6438,24 +6467,32 @@ self.onmessage = async ({ data: m }) => {
                 skippedRows++;
                 continue;
             }
-            const part = fileName ? parts[fileMatch.index] : parts[timeBase.partIndex] || null;
-            const offset = timeBase.local ? oldStart :
-                ravenNumber(get('File Offset (s)'), 'File Offset (s)', rowNumber, true);
-            // Without a filename, Raven's times are already relative to the
-            // concatenated sound window. The file offset alone cannot locate it.
-            if (part && offset === null && filenameKey(partAtTime(oldStart)?.name) !== filenameKey(part.name))
-                throw Error('Raven row ' + rowNumber + ': times do not fit ' + part.name + '; a File Offset (s) column is needed to align this recording.');
-            const start = part && offset !== null ? part.start + offset : oldStart;
-            // Rounded table times may end a fraction of a millisecond past the audio.
-            const end = timeBase.local && part ? Math.max(start, Math.min(part.end, start + (oldEnd - oldStart))) :
-                start + (oldEnd - oldStart);
-            if (part && (start < part.start - 1e-5 || start > part.end + 1e-5 ||
-                end > app.meta.duration + 1e-5))
-                throw Error('Raven row ' + rowNumber + ': file-relative time exceeds the loaded recording.');
-            if (part && end > part.end + 1e-5 &&
-                (!get('End File') || matchRecording(get('End File'), parts).index !==
-                    parts.indexOf(partAtTime(Math.max(start, end - 1e-8), parts))))
-                throw Error('Raven row ' + rowNumber + ': selection crosses file boundaries without a matching End File.');
+            const offset = ravenNumber(get('File Offset (s)'), 'File Offset (s)', rowNumber, true);
+            if (offset === null && !timeBase)
+                timeBase = await ravenTimeBase(input, headings, input.name || '', parts, epoch, serial);
+            const part = fileName ? parts[fileMatch.index] : offset === null ? parts[timeBase.partIndex] || null : null;
+            let start, end, times = null;
+            if (offset === null) {
+                const timeline = place(0, oldStart, oldEnd, total);
+                const local = part ? place(part.start, oldStart, oldEnd, part.end) : timeline;
+                const guess = timeBase.local ? 'local' : 'timeline';
+                const position = (timeBase.local ? local : timeline) || (timeBase.reason ? local || timeline : null);
+                if (!position) { outsideRows++; continue; }
+                ({ start, end } = position);
+                if (timeBase.reason) times = { local, timeline, guess };
+            }
+            else {
+                // Without a filename, Raven's times are already relative to the
+                // concatenated sound window. The file offset alone cannot locate it.
+                start = part ? part.start + offset : oldStart;
+                end = start + (oldEnd - oldStart);
+                if (part && (start < part.start - 1e-5 || start > part.end + 1e-5 || end > total + 1e-5))
+                    throw Error('Raven row ' + rowNumber + ': file-relative time exceeds the loaded recording.');
+                if (part && end > part.end + 1e-5 &&
+                    (!get('End File') || matchRecording(get('End File'), parts).index !==
+                        parts.indexOf(partAtTime(Math.max(start, end - 1e-8), parts))))
+                    throw Error('Raven row ' + rowNumber + ': selection crosses file boundaries without a matching End File.');
+            }
             const low = ravenNumber(get('Low Freq (Hz)'), 'Low Freq (Hz)', rowNumber, true);
             const high = ravenNumber(get('High Freq (Hz)'), 'High Freq (Hz)', rowNumber, true);
             if (low !== null && high !== null && low > high)
@@ -6482,6 +6519,7 @@ self.onmessage = async ({ data: m }) => {
                     freqMax: point && low !== null && low === high ? null : high,
                     channel, label: get(labelColumn),
                     id: idPrefix + (markers.length + 1).toString(36), createdAt, raven }));
+                if (times) ravenTimes.set(markers[markers.length - 1].id, times);
                 if (markers.length > MAX_MARKERS)
                     throw Error('Raven selection table exceeds the annotation limit.');
             }
@@ -6495,13 +6533,14 @@ self.onmessage = async ({ data: m }) => {
         if (!markers.length && unmatched.size && !allowUnmatched)
             throw Error('No Raven selections match the loaded recording filenames: ' + [...unmatched.keys()].slice(0, 5).join(', '));
         return { markers, tags: new Map(), skippedRows, matchedRows,
-            unmappedFiles: [...unmatched.entries()], fileRelativeTables: timeBase.local ? 1 : 0, format: 'raven' };
+            unmappedFiles: [...unmatched.entries()], fileRelativeTables: timeBase?.local && !timeBase.reason ? 1 : 0,
+            ravenTimes, outsideRows, uncertainTables: timeBase?.reason ? [[input.name || 'Raven table', timeBase.reason]] : [], format: 'raven' };
     }
     // One table per recording is Raven's usual layout. Combine a multi-file drop
     // into a single atomic import (one dialog, one undo step, one label source).
     async function parseRavenSelectionTables(files, epoch, serial) {
-        const markers = [], unmatched = new Map();
-        let matchedRows = 0, skippedRows = 0, fileRelativeTables = 0;
+        const markers = [], unmatched = new Map(), ravenTimes = new Map(), uncertainTables = [];
+        let matchedRows = 0, skippedRows = 0, fileRelativeTables = 0, outsideRows = 0;
         for (let i = 0; i < files.length; i++) {
             status('Reading Raven table ' + (i + 1) + ' / ' + files.length + '…');
             let data;
@@ -6515,12 +6554,14 @@ self.onmessage = async ({ data: m }) => {
             for (const marker of data.markers) markers.push(marker);
             for (const [name, count] of data.unmappedFiles) unmatched.set(name, (unmatched.get(name) || 0) + count);
             matchedRows += data.matchedRows; skippedRows += data.skippedRows;
-            fileRelativeTables += data.fileRelativeTables;
+            fileRelativeTables += data.fileRelativeTables; outsideRows += data.outsideRows;
+            for (const [id, times] of data.ravenTimes) ravenTimes.set(id, times);
+            uncertainTables.push(...data.uncertainTables);
         }
         if (!markers.length && unmatched.size)
             throw Error('No Raven selections match the loaded recording filenames: ' + [...unmatched.keys()].slice(0, 5).join(', '));
         return { markers, tags: new Map(), skippedRows, matchedRows,
-            unmappedFiles: [...unmatched.entries()], fileRelativeTables, format: 'raven' };
+            unmappedFiles: [...unmatched.entries()], fileRelativeTables, ravenTimes, outsideRows, uncertainTables, format: 'raven' };
     }
     // Use the live tag definition, not the shortcut key or a stale imported name.
     function markerExportTagName(marker) {
@@ -7383,6 +7424,7 @@ self.onmessage = async ({ data: m }) => {
             $('cancelImport').disabled = false;
             if (data.format === 'audacity' && choice.audioScope !== -1)
                 data.markers = rebaseAudacityMarkers(data.markers, choice.audioScope);
+            if (data.ravenTimes?.size) data.markers = resolveRavenTimes(data, choice.ravenTimes).markers;
             checkImport(epoch, serial);
             return await applyImportedAnnotations(data, data.format || ext, choice, epoch, serial, file.name);
         }
@@ -8667,6 +8709,28 @@ self.onmessage = async ({ data: m }) => {
             ((data.unmappedFiles || []).length > 8 ? ', …' : '') + '. Load those recordings to include their annotations.');
         if (data.fileRelativeTables)
             warnings.push(data.fileRelativeTables.toLocaleString() + ' Raven table(s) have no File Offset (s) column; their times were read as starting at 0 in each matching recording.');
+        if (data.outsideRows)
+            warnings.push(data.outsideRows.toLocaleString() + ' Raven row(s) start past the end of the audio and will NOT be imported.');
+        const uncertain = data.uncertainTables || [];
+        if (uncertain.length)
+            warnings.push('Uncertain label positions: ' + uncertain.length.toLocaleString() + ' Raven table(s) lack File Offset (s) and their time reference is unclear. You can still import them; check “Raven times start from” above.\n' +
+                uncertain.slice(0, 5).map(([name, reason]) => '• ' + name + ': ' + reason).join('\n') + (uncertain.length > 5 ? '\n• …' : ''));
+        const ravenTimes = $('importRavenTimes');
+        $('importRavenTimesRow').hidden = !data.ravenTimes?.size;
+        ravenTimes.replaceChildren();
+        if (data.ravenTimes?.size) {
+            const guesses = new Set([...data.ravenTimes.values()].map(times => times.guess));
+            const names = { local: 'Start of each recording', timeline: 'Start of the whole timeline' };
+            const options = guesses.size > 1 ? ['guess', 'local', 'timeline'] : ['local', 'timeline'];
+            for (const value of options) {
+                const { excluded, trimmed } = resolveRavenTimes(data, value);
+                ravenTimes.add(new Option((names[value] || 'Best guess for each table') +
+                    (guesses.size === 1 && guesses.has(value) ? ' (best guess)' : '') +
+                    (excluded ? ' · ' + excluded.toLocaleString() + ' label(s) past the end excluded' : '') +
+                    (trimmed ? ' · ' + trimmed.toLocaleString() + ' trimmed at the end' : ''), value));
+            }
+            ravenTimes.value = guesses.size > 1 ? 'guess' : [...guesses][0];
+        }
         if (app.markers.size || app.importSources.size)
             warnings.push('Replace will clear all existing annotations, tags and label tracks. Undo is available.');
         if (conflicts)
@@ -8951,7 +9015,7 @@ self.onmessage = async ({ data: m }) => {
                         }))
                     };
                     importTagPlan(data, plan); // Validate before closing; keep modal for correction.
-                    complete({ mode, tagPlan: plan, audioScope: data.format === 'audacity' ? Number(scope.value) : -1 });
+                    complete({ mode, tagPlan: plan, ravenTimes: ravenTimes.value, audioScope: data.format === 'audacity' ? Number(scope.value) : -1 });
                 }
                 catch (error) {
                     $('importChoiceError').textContent = error.message;
