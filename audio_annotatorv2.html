@@ -60,6 +60,7 @@ whole-timeline TXT or a single stored ZIP of per-recording TXT files; labels
 crossing file boundaries are split in those per-recording copies.
 Imports offer bracket-prefix extraction before keyword discovery; explicit extracted
 keys win over later keyword/batch rules. CSV offers raw and spreadsheet-safe formats.
+The first audio load of a page session opens fitted to the whole recording.
 Horizontal scrolling scrubs time; hold left click for 600 ms to jump; double-click
 an annotation cell to edit its field. F2/Enter and Edit remain available. The annotation table has an adjustable page size.
 Audacity/Raven exports optionally prefix labels with the current tag display name
@@ -4338,7 +4339,10 @@ self.onmessage = async ({ data: m }) => {
             $('outputInfo').textContent = 'Native analysis: ' + meta.sampleRate.toLocaleString() + ' Hz. Press Play to initialize playback output.';
             ready(true);
             updateFreqControls();
-            setView(0, app.span);
+            // The first successful load of this page session shows everything,
+            // like Fit recording. Later loads keep the short initial window.
+            setView(0, app.initialFitDone ? app.span : meta.duration);
+            app.initialFitDone = true;
             updateTransport();
             status('Ready. Audio stays on this device; export annotations for a portable backup.' + (preserveAnnotations ? ' Existing annotations retained at their original times.' : ''));
             restoreOverview().catch(report);
