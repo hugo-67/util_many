@@ -34,14 +34,14 @@ fixed rule.
 
 ### Questions only you can answer
 
-1. **May the viewer use only the formulas of `sync_player.js`, not its playing loop?** The page says to build on it. I recommend yes: the file
-   stays as it is, but its loop can't play a rig before its camera starts or through the old device's pauses.
-2. **Where should the building happen?** The test session is on a drive that I can't reach from here. Each step should be shown on real
+**Decided on 28 Dec:** all rigs run on one shared clock. The viewer uses only the formulas of `sync_player.js`, and the file stays as it is.
+
+1. **Where should the building happen?** The test session is on a drive that I can't reach from here. Each step should be shown on real
    recordings, so I suggest building on the computer that has them. With invented recordings alone I can check the numbers, not the
    lighter or the clicker.
-3. **Is it all right that you run a script for the playback copies?** The page can't start ffmpeg by itself. The alternative is a small
+2. **Is it all right that you run a script for the playback copies?** The page can't start ffmpeg by itself. The alternative is a small
    program that runs next to the page. It would give you a button, but the viewer would then need it installed.
-4. **Where is the program that writes `session_sync.csv`?** `src/sync_rigs.jl` and `sync_xdevice/` are named in the docs but are in no
+3. **Where is the program that writes `session_sync.csv`?** `src/sync_rigs.jl` and `sync_xdevice/` are named in the docs but are in no
    branch. Without them only the 16 Dec session has that file. For others the viewer would line up the rigs itself ([section 6](#lining-things-up-without-those-files)).
 
 ### What I will do unless you say otherwise
@@ -415,7 +415,7 @@ Pages in [`DolphinSpeaker.jl`, branch `dev2`, folder `docs`](https://github.com/
 
 | # | Where | Problem | What the plan does |
 |---|---|---|---|
-| 1 | `session_sync_format.md`, top and section 8; `sync_guide.md`, section 4 | `src/sync_rigs.jl` and `sync_xdevice/` are described as ready, but are in no branch. The project's own plan says "Step 4 (Julia) in progress" | [Question 4](#questions-only-you-can-answer) |
+| 1 | `session_sync_format.md`, top and section 8; `sync_guide.md`, section 4 | `src/sync_rigs.jl` and `sync_xdevice/` are described as ready, but are in no branch. The project's own plan says "Step 4 (Julia) in progress" | [Question 3](#questions-only-you-can-answer) |
 | 2 | `multi_rig_viewer.md`, section 4, against `sync_browser.md` | The first picks the master so that the sound never jumps. The player that it tells you to use makes the sound follow the video | One clock, both follow |
 | 3 | `multi_rig_viewer.md`, sections 2 and 4 | Sound without a picture must work, but `SyncedPlayer` can't do it | [Section 5](#why-not-the-playing-loop-of-sync_playerjs) |
 | 4 | `sync_browser.md`, "Accuracy" | "Within 4.3 ms" comes from a test without frame reports. With them, the sound can settle up to a frame late | Own loop, measured from what is on screen |
