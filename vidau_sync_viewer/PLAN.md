@@ -77,7 +77,7 @@ and frame steps work on the large one, and the others follow.
 
 ![Mockup: a box on the video and a box on the spectrogram, with the editor and the table on the right](plan/3_mark.jpg)
 
-One set of tools for both. The first five draw on a picture and the next three on a sound. The table lists all marks together and can be filtered.
+One set of tools for both: five shapes for a picture and three for a sound. The table lists all marks together and can be filtered.
 Marking pauses the video first, so that a mark always belongs to an exact frame.
 
 ### Adjusting the sync
