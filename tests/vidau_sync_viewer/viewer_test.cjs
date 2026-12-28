@@ -70,6 +70,7 @@ test('the made-up session: clips, names, and what is missing', () => {
   const said = s.problems.map(p => p.message).join('\n');
   for (const text of [/no result folder is named Old_device\. Using Old_device_temp/, /20261214_15\.34\.07_log\.flac has no row in sync_delay\.csv/, /New is not lined up/, /New: no sync_delay\.csv/]) assert.match(said, text);
   assert.deepEqual(s.loose.map(files.baseName), ['20261214_15.34.07.mkv'], 'the video without a link is not lost in silence');
+  assert.match(said, /^1 opened file has no place on the clock: 20261214_15\.34\.07\.mkv\.$/m); assert.doesNotMatch(said, /New.*Its sound/);
   assert.equal(time.clipAt(get('Old').streams.picture, 30), null); assert.ok(time.clipAt(get('Old').streams.sound, 30));
   assert.equal(time.clipAt(get('A').streams.picture, 2), null); assert.ok(time.clipAt(get('A').streams.sound, 2), 'sound before the camera starts');
   near(time.clipAt(get('Old').streams.picture, 5).t, (5 - .3167) / (1 + 8.495e-6) * (1 - 40e-6) - .14799408, 1e-9, 'the lag of the run (0.207 s) is not used');
@@ -82,7 +83,12 @@ test('missing files leave the rest standing', () => {
   assert.ok(own.sources.every(x => x.streams.picture.clips.length && x.streams.sound.clips.length));
   const noB = without('results/B/'); assert.equal(noB.sources[1].streams.picture.clips.length, 0); assert.equal(noB.sources[1].streams.sound.clips.length, 3); assert.equal(noB.sources[0].streams.picture.clips.length > 0, true);
   const one = files.readSession(madeUpSession.filter(e => e.path.includes('results/B/'))); assert.equal(one.sources[0].linedUp, true, 'one rig needs no lining up');
-  assert.match(without('GH020001.MP4').problems.map(p => p.message).join(), /A: GH020001\.MP4 is in the|A: GH020001\.MP4 is in|A: GH020001\.MP4/);
+  assert.match(without('/session/New_device/A/GH020001').problems.map(p => p.message).join('\n'), /^A: not in the opened folders: GH020001\.MP4\.$/m);
+  assert.match(files.readSession(madeUpSession.filter(e => e.text).concat({ path: 'x/other.mp4' })).problems.map(p => p.message).join('\n'), /^B: none of its files is in the opened folders\.$/m);
+  // B's file of the same name must never stand in for A's missing one, and a file without a folder is nobody's when two rigs use its name.
+  const noA = without('/session/New_device/A/GH020001').sources; assert.equal(noA[0].media.get('GH020001.MP4'), null); assert.match(noA[1].media.get('GH020001.MP4'), /New_device\/B/);
+  const bare = files.readSession(madeUpSession.filter(e => e.text).concat({ path: 'GH010001.MP4' }, { path: '20261214_15.33.43.mkv' })).sources;
+  assert.deepEqual([bare[0].media.get('GH010001.MP4'), bare[1].media.get('GH010001.MP4'), bare[2].media.get('20261214_15.33.43.mkv')], [null, null, '20261214_15.33.43.mkv']);
   assert.deepEqual(files.readSession([]).sources, []);
 });
 
@@ -124,6 +130,16 @@ test('the clock: play, pause, jump, speed and another source never lose T', () =
   clock.setSpeed(.5); a += 4; near(clock.T, 15, 1e-9, 'half speed'); clock.setSource({ name: 'b', now: () => b }); near(clock.T, 15, 1e-9, 'no jump at a new source'); b += 2; near(clock.T, 16, 1e-9, 'follows the new source');
   clock.pause(); b += 9; near(clock.T, 16, 1e-9, 'pause holds'); clock.seek(99); assert.equal(clock.T, 50); assert.ok(clock.atEnd); clock.play(); near(clock.T, -2, 1e-9, 'plays again from the start');
   assert.throws(() => clock.setSpeed(0)); assert.equal(time.clockText(64.7714), '0:01:04.771'); assert.equal(time.clockText(-0.5), '−0:00:00.500'); assert.equal(time.clockText(59.9996), '0:01:00.000'); assert.equal(time.clockText(3661, 0), '1:01:01');
+});
+
+test('opening folders: paths, and only the small tables are read as text', async () => {
+  globalThis.Vidau ||= {}; require(path.join(dir, 'js/media.js')); const { media } = globalThis.Vidau;
+  // the entries of a dropped folder, handed out in portions as Chrome does
+  const leaf = (name, text) => ({ name, isFile: true, file: ok => ok(new File([text], name)) }), folder = (name, ...inside) => ({ name, isDirectory: true, createReader: () => ({ readEntries: ok => ok(inside.splice(0, 2)) }) });
+  const root = folder('S', leaf('a.mp4', ''), folder('results', leaf('session_sync.csv', EXAMPLE), folder('B', leaf('sync_delay.csv', 'x'))), folder('.hidden', leaf('b.mp4', '')), leaf('detections.csv', 'big'), leaf('c.wav', ''));
+  const items = await media.withText(await media.dropped({ items: [{ webkitGetAsEntry: () => root }], files: [] }));
+  assert.deepEqual(items.map(i => [i.path, i.text === undefined ? null : i.text.length]), [['S/a.mp4', null], ['S/results/session_sync.csv', EXAMPLE.length], ['S/results/B/sync_delay.csv', 1], ['S/detections.csv', null], ['S/c.wav', null]]);
+  assert.deepEqual(media.chosen([{ name: 'a', webkitRelativePath: 'S/a' }, { name: 'b', webkitRelativePath: '' }]).map(i => i.path), ['S/a', 'b']);
 });
 
 test('the page follows the rules of the repository and works from disk', () => {

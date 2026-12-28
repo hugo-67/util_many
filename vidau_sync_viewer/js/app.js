@@ -89,10 +89,15 @@ function renderSources() {
 function alone(id) { clock.pause(); state.only = id; if (id) state.shown.add(id); state.heard = onClock()[0]?.id ?? null; useClock(true); }
 
 function renderPanels() {
-  panels = visible().map(s => pictures.panel(s, () => { if (state.view === 'focus' && state.focused === s.id) setView('grid'); else { state.focused = s.id; setView('focus'); } }));
+  panels = visible().map(s => pictures.panel(s, () => { if (state.view === 'focus' && state.focused === s.id) setView('grid'); else { state.focused = s.id; setView('focus'); } }, path => state.items.some(i => i.path === path && i.file)));
   $('pictures').replaceChildren(...panels.map(p => p.box)); arrange();
 }
-function arrange() { pictures.arrange($('pictures'), panels, state.view, state.focused); }
+/** Until the person sets a height, the pictures take what they need, so that no empty strip is left under them. */
+function arrange() {
+  const area = $('pictures'); area.style.height = '';
+  const used = pictures.arrange(area, panels, state.view, state.focused);
+  if (layout.get('pictures', null) === null && used < area.clientHeight - 1) area.style.height = `${Math.ceil(used)}px`;
+}
 
 function renderRows() {
   const list = visible().map(s => { const canvas = el('canvas', 'row'); canvas.setAttribute('aria-label', `Sound of ${s.name}. Click to jump.`); return { source: s, canvas }; }); rows = list;
@@ -107,7 +112,7 @@ function renderClips() {
   body.replaceChildren(...all.map(({ s, kind, c }) => {
     const tr = el('tr', c.outside ? 'outside' : ''), name = el('td', '', s.name), cell = t => el('td', 'num', t); name.style.color = s.colour; name.style.fontWeight = 600; tr.clip = c; tr.stream = s.streams[kind];
     tr.title = c.outside ? 'Filmed while the recorder was off. Placed by carrying on the clip beside it.' : s.media.get(c.file) || 'Not in the opened folders';
-    tr.append(name, el('td', '', c.file + (c.outside ? ' (carried on)' : '')), cell(c.T0.toFixed(3)), cell(c.T1.toFixed(3)), cell(c.from.toFixed(3)), cell(`${((c.speed - 1) * 1e6).toFixed(2)} ppm`));
+    tr.append(name, el('td', '', c.file + (c.outside ? ' (carried on)' : '')), cell(c.T0.toFixed(3)), cell(c.T1.toFixed(3)), cell(c.from.toFixed(3)), cell(((c.speed - 1) * 1e6).toFixed(2).replace('-', '−')));
     tr.addEventListener('click', () => jump(c.T0)); return tr;
   }));
 }
@@ -180,11 +185,16 @@ $('rows').addEventListener('wheel', e => {
 }, { passive: false });
 
 addEventListener('keydown', e => {
-  if (e.ctrlKey || e.metaKey || e.altKey || $('help').open) return; if (e.key === '?') { $('help').showModal(); return; } if (!state.session || /^(INPUT|SELECT|TEXTAREA)$/.test(e.target.tagName) && e.target.type !== 'checkbox' && e.target.type !== 'radio') return;
+  if (e.ctrlKey || e.metaKey || e.altKey || $('help').open) return; if (e.key === '?') { $('help').showModal(); return; } if (!state.session || /^(INPUT|SELECT|TEXTAREA)$/.test(e.target.tagName)) return;
   const n = e.shiftKey ? 10 : 1, act = { ' ': toggle, ArrowLeft: () => step(-n), ArrowRight: () => step(n), Home: () => jump(state.range.T0), End: () => jump(state.range.T1), g: () => setView('grid'), G: () => setView('grid'), '+': () => zoom(.5), '=': () => zoom(.5), '-': () => zoom(2), 0: () => setWindow(state.range.T0, Infinity) }[e.key];
-  if (act) { if (e.key === ' ' && e.target.tagName === 'BUTTON' || e.key.startsWith('Arrow') && e.target.type === 'radio') return; e.preventDefault(); act(); return; }
+  if (act) { if (e.key === ' ' && e.target.tagName === 'BUTTON') return; e.preventDefault(); act(); return; }
   if (/^[1-9]$/.test(e.key) && visible()[e.key - 1]) { state.focused = visible()[e.key - 1].id; setView('focus'); }
 });
+// After a mouse click the keys belong to the player again. Someone who moves with Tab keeps the focus.
+let mouse = false;
+addEventListener('pointerdown', () => { mouse = true; }, true); addEventListener('keydown', () => { mouse = false; }, true);
+addEventListener('click', () => { const a = document.activeElement; if (mouse && !$('help').open && a?.matches('button, input[type=checkbox], input[type=radio]')) a.blur(); });
+addEventListener('change', e => { if (mouse && e.target.matches('select, input[type=range]')) e.target.blur(); });
 new ResizeObserver(() => { arrange(); draw(); }).observe($('main'));
 chooseSource();
 Vidau.app = { state, clock, open, jump, play, pause, setView, readTime };

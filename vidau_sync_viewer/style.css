@@ -24,7 +24,7 @@ kbd { font: 12px ui-monospace, monospace; border: 1px solid #c8cfd6; border-radi
 .group { display: flex; gap: 4px; }
 #body { flex: 1; min-height: 0; display: flex; padding: 6px; }
 #left { width: var(--left, 215px); flex: none; overflow: auto; background: #fff; border: 1px solid var(--line); padding: 10px; }
-#right { width: var(--right, 440px); flex: none; overflow: auto; background: #fff; border: 1px solid var(--line); padding: 10px; }
+#right { width: var(--right, 470px); flex: none; overflow: auto; background: #fff; border: 1px solid var(--line); padding: 10px; }
 #main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 5px; }
 .border { flex: none; border-radius: 3px; touch-action: none; }
 .border.v { width: 7px; cursor: col-resize; }

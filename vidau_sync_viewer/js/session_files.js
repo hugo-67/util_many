@@ -70,13 +70,14 @@ function parseDelay(text) {
 const parts = path => path.split('/').filter(p => p && p !== '.');
 const baseName = path => parts(path).pop() || '';
 
-/** Finds the media file `name` of a source among all opened paths. The rig's folder decides, since rigs can use the same names. */
-function findMedia(name, rigFolder, paths) {
+/** Finds the media file `name` of a source among all opened paths. The rig's folder decides, since rigs can use the same names.
+ *  shared: another source has a file of this name too. Then a single hit counts only when its folder fits, or one rig would show the other's video. */
+function findMedia(name, rigFolder, paths, shared = false) {
   const same = paths.filter(p => baseName(p) === name), want = parts(rigFolder);
-  if (same.length < 2) return { path: same[0] ?? null };
+  if (!same.length || same.length === 1 && !shared) return { path: same[0] ?? null };
   const fits = n => same.filter(p => { const dir = parts(p).slice(0, -1); return want.slice(-n).every((w, i) => dir[dir.length - Math.min(n, want.length) + i] === w); });
   for (let n = want.length; n > 0; n--) { const hit = fits(n); if (hit.length === 1) return { path: hit[0] }; if (hit.length > 1) return { path: null, several: hit }; }
-  return { path: null, several: same };
+  return same.length > 1 ? { path: null, several: same } : { path: null };
 }
 
 /**
@@ -118,7 +119,7 @@ function readSession(entries) {
   for (const rig of rigs.values()) if (!rig.delay) {        // another folder name: only when the recorder files leave no doubt
     const files = new Set(rig.rows.map(r => r.recorder_file)), fits = delays.filter(d => !d.used && d.rows.length && d.rows.every(r => files.has(r.recorderFile)));
     if (fits.length === 1) { rig.delay = fits[0]; fits[0].used = true; tell('note', `${rig.rig}: no result folder is named ${rig.folder}. Using ${fits[0].folder}, which has the same recordings.`); }
-    else tell('warning', `${rig.rig}: no sync_delay.csv found, so there is no picture. Its sound is lined up.`);
+    else tell('warning', `${rig.rig}: no sync_delay.csv found, so there is no picture.`);
   }
   if (!table.length && delays.some(d => d.rows.length)) tell(delays.filter(d => d.rows.length).length > 1 ? 'warning' : 'note', 'session_sync.csv is missing, so each rig has a clock of its own.');
 
@@ -155,17 +156,20 @@ function readSession(entries) {
   if (sources.length === 1 && !sources[0].linedUp) { sources[0].linedUp = true; sources[0].alone = true; }
 
   // where the media are
-  const media = paths.filter(p => VIDEO.test(p) || SOUND.test(p)), used = new Set();
+  const media = paths.filter(p => VIDEO.test(p) || SOUND.test(p)), used = new Set(), names = s => new Set([...s.streams.sound.clips, ...s.streams.picture.clips].map(c => c.file)), owners = new Map();
+  for (const s of sources) for (const file of names(s)) owners.set(file, (owners.get(file) || 0) + 1);
   for (const s of sources) {
     s.media = new Map();
-    for (const file of new Set([...s.streams.sound.clips, ...s.streams.picture.clips].map(c => c.file))) {
-      const hit = findMedia(file, s.folder, media); s.media.set(file, hit.path); if (hit.path) used.add(hit.path);
+    for (const file of names(s)) {
+      const hit = findMedia(file, s.folder, media, owners.get(file) > 1); s.media.set(file, hit.path); if (hit.path) used.add(hit.path);
       if (hit.several) tell('warning', `${s.name}: ${file} is there ${hit.several.length} times, and the folders don't say which one belongs to ${s.name}.`);
     }
     const missing = [...s.media].filter(([, p]) => !p).map(([f]) => f);
-    if (media.length && missing.length) tell('warning', `${s.name}: ${missing.length === s.media.size ? 'none of its files is' : missing.join(', ') + (missing.length === 1 ? ' is' : ' are')} in the opened folders.`);
+    if (media.length && missing.length) tell('warning', `${s.name}: ${missing.length === s.media.size ? 'none of its files is in the opened folders' : `not in the opened folders: ${missing.join(', ')}`}.`);
   }
-  return { name: name || 'Session', sources, problems, loose: media.filter(p => !used.has(p)) };
+  const loose = media.filter(p => !used.has(p));
+  if (sources.length && loose.length) tell('note', `${loose.length === 1 ? '1 opened file has' : `${loose.length} opened files have`} no place on the clock: ${loose.slice(0, 4).map(baseName).join(', ')}${loose.length > 4 ? ', …' : ''}.`);
+  return { name: name || 'Session', sources, problems, loose };
 }
 
 /** Picture clips of one rig, and what sync_delay.csv leaves out. */
