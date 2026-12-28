@@ -1,0 +1,144 @@
+<!--
+Programmer Reference Summary
+----------------------------
+Video + Audio Sync Viewer: plays many videos and audio recordings on one session clock T. The plan is in PLAN.md.
+
+STATE: build step 0 of PLAN.md. The window, the session's text files, all time conversions and the clock work.
+Pictures, sound, spectrograms, detections and marks come in steps 1 to 8. Panels show which file and which moment belongs to T.
+
+How it is put together
+- No server, no build step, no packages, nothing uploaded. Plain scripts (no modules, no fetch), so that index.html also opens from disk.
+  Each script adds one part to the global object Vidau. Order: time, sync_player, session_files, made_up_session, media, plots,
+  pictures, layout, app.
+- js/time.js            clip = stretch of one file with T = start + speed * (time in the file). Streams, look-up, the Clock.
+- vendor/sync_player.js unchanged copy from DolphinSpeaker.jl (branch dev2, commit d6190a7, tools/web). sync_player.plain.js is made from it by
+                        tests/vidau_sync_viewer/make_plain_sync_player.cjs. Only its formulas are used, not SyncedPlayer (PLAN.md, section 5).
+- js/session_files.js   session_sync.csv, sync_delay.csv -> sources with clips; finds media by name and folder; lists what is missing.
+- js/made_up_session.js made by tests/vidau_sync_viewer/make_session.py --page.
+- js/media.js           opening and dropping folders and files.
+- js/plots.js           session overview, ruler, one row per sound; zoom, pan, click to jump.
+- js/pictures.js        one panel per source.
+- js/layout.js          borders that can be dragged, grid / focus / sound, remembered sizes.
+- js/app.js             the state, the clock's source, buttons and keys.
+- All text from files goes into the page through textContent.
+
+Tests: node --test tests/vidau_sync_viewer/viewer_test.cjs
+       and, with made-up recordings, make_session.py + made_up_session_test.cjs in the same folder.
+Vidau.app is there for looking inside: Vidau.app.state, Vidau.app.clock.
+-->
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>Video + Audio Sync Viewer</title>
+  <meta name="description" content="Video + Audio Sync Viewer: plays any number of videos and audio recordings on one shared clock, in the browser. Lines up cameras and recorders with their own start times, frame rates, sample rates and clock drift, shows gaps and missing files, and needs no upload, server or installation. Made for multi-rig dolphin recording sessions, usable for any set of recordings." />
+  <meta name="keywords" content="video sync, audio sync, multi camera viewer, multi rig, session clock, clock drift, hydrophone, recorder, GoPro, waveform, spectrogram, annotation, dolphin, bioacoustics" />
+  <link rel="stylesheet" href="style.css" />
+</head>
+<body>
+  <header id="top">
+    <h1 id="sessionName">Video + Audio Sync Viewer</h1>
+    <div class="group">
+      <button id="openFolder" title="Open the session folder or the results folder. You can add the other one afterwards.">Open folder…</button>
+      <button id="addFiles" title="Add single files">Add files…</button>
+      <input id="folderInput" type="file" webkitdirectory multiple hidden />
+      <input id="filesInput" type="file" multiple hidden />
+    </div>
+    <div class="group" role="group" aria-label="View">
+      <button data-view="grid" aria-pressed="true" title="All pictures, same size (G)">Grid</button>
+      <button data-view="focus" aria-pressed="false" title="One large picture. Press 1 to 9, or click the corner sign of a picture">Focus</button>
+      <button data-view="sound" aria-pressed="false" title="Sound only">Sound</button>
+    </div>
+    <span class="space"></span>
+    <div class="group" role="group" aria-label="Side panel">
+      <button disabled title="Marking comes in build steps 7 and 8">Mark</button>
+      <button data-panel="files" aria-pressed="false" title="All clips and where they lie on the session clock">Clips</button>
+      <button data-panel="display" aria-pressed="false" title="Sizes and layout">Display</button>
+      <button disabled title="Adjusting the sync comes in build step 10">Sync</button>
+    </div>
+    <button id="helpBtn" title="Keys and mouse (?)" aria-label="Help">?</button>
+  </header>
+
+  <div id="body">
+    <aside id="left" aria-label="Sources">
+      <h2>Sources</h2>
+      <div id="sources"></div>
+      <section id="problems" hidden aria-label="Missing or doubtful"><h3 id="problemsTitle"></h3><ul id="problemList"></ul></section>
+    </aside>
+    <div class="border v" id="leftBorder" role="separator" tabindex="0" aria-orientation="vertical" aria-label="Width of the source list"></div>
+
+    <main id="main">
+      <section id="empty">
+        <h2>Play many videos and sounds on one clock</h2>
+        <p>Drop a session folder here, or its results folder. Nothing is uploaded, and nothing is written to your folders.</p>
+        <p><button id="emptyOpen" class="primary">Open folder…</button> <button id="tryBtn">Try the made-up session</button></p>
+        <p class="hint">Reads <code>session_sync.csv</code> and each rig's <code>sync_delay.csv</code>, and finds the videos and sounds by name.</p>
+      </section>
+      <section id="pictures" aria-label="Pictures" hidden></section>
+      <div class="border h" id="pictureBorder" role="separator" tabindex="0" aria-orientation="horizontal" aria-label="Height of the pictures" hidden></div>
+      <section id="transport" aria-label="Playing" hidden>
+        <button id="toStart" title="Start (Home)" aria-label="To the start">|◀</button>
+        <button id="stepBack" title="One step back (←, with Shift ten)" aria-label="Step back">◀</button>
+        <button id="play" class="primary" title="Play or pause (Space)">Play</button>
+        <button id="stepOn" title="One step on (→, with Shift ten)" aria-label="Step on">▶</button>
+        <button id="toEnd" title="End (End)" aria-label="To the end">▶|</button>
+        <output id="clock" title="Session time T"></output><span id="clockEnd" class="hint"></span>
+        <label>Step <select id="step"><option value="0.001">1 ms</option><option value="0.01">10 ms</option><option value="0.1" selected>0.1 s</option><option value="1">1 s</option><option value="10">10 s</option></select></label>
+        <label>Speed <select id="speed"><option>0.01</option><option>0.05</option><option>0.1</option><option>0.25</option><option>0.5</option><option value="1" selected>1</option><option>1.5</option><option>2</option><option>4</option></select></label>
+        <label>Go to <input id="goTo" size="9" placeholder="60.72 or 1:00.72" aria-label="Go to a session time" /></label>
+        <span class="space"></span>
+        <span id="clockSource" class="hint"></span>
+      </section>
+      <canvas id="overview" tabindex="0" aria-label="The whole session. Click to jump there." hidden></canvas>
+      <section id="rows" aria-label="Sound rows" hidden>
+        <canvas id="ruler" aria-hidden="true"></canvas>
+        <div id="rowList"></div>
+      </section>
+    </main>
+
+    <div class="border v" id="rightBorder" role="separator" tabindex="0" aria-orientation="vertical" aria-label="Width of the side panel" hidden></div>
+    <aside id="right" aria-label="Side panel" hidden>
+      <section data-page="files" hidden>
+        <h2>Clips</h2>
+        <p class="hint">Each file, or part of a file, with its place on the session clock. Click one to jump there.</p>
+        <div class="scroll"><table id="clipTable"><thead><tr><th>Source</th><th>File</th><th>From T</th><th>To T</th><th>From, in the file</th><th>Drift</th></tr></thead><tbody></tbody></table></div>
+      </section>
+      <section data-page="display" hidden>
+        <h2>Display</h2>
+        <p><label>Row height <input id="rowHeight" type="range" min="28" max="200" step="2" /></label></p>
+        <p><label><input id="follow" type="checkbox" checked /> Follow the cursor while playing</label></p>
+        <p><button id="resetLayout">Reset layout</button></p>
+      </section>
+    </aside>
+  </div>
+  <div id="status" role="status" aria-live="polite"></div>
+
+  <dialog id="help" aria-labelledby="helpTitle">
+    <h2 id="helpTitle">Keys and mouse</h2>
+    <table>
+      <tr><td><kbd>Space</kbd></td><td>Play or pause</td></tr>
+      <tr><td><kbd>←</kbd> <kbd>→</kbd></td><td>One step, with <kbd>Shift</kbd> ten</td></tr>
+      <tr><td><kbd>Home</kbd> <kbd>End</kbd></td><td>Start and end of the session</td></tr>
+      <tr><td><kbd>1</kbd> to <kbd>9</kbd></td><td>Make this picture the large one</td></tr>
+      <tr><td><kbd>G</kbd></td><td>All pictures</td></tr>
+      <tr><td><kbd>+</kbd> <kbd>−</kbd> <kbd>0</kbd></td><td>Zoom the sound rows in or out, or show everything</td></tr>
+      <tr><td>Click a row or the overview</td><td>Jump there</td></tr>
+      <tr><td>Wheel over the rows</td><td>Move left and right</td></tr>
+      <tr><td><kbd>Ctrl</kbd> or <kbd>Cmd</kbd> and wheel</td><td>Zoom at the pointer</td></tr>
+      <tr><td>Borders</td><td>Drag, or arrow keys. Double click puts one back</td></tr>
+    </table>
+    <form method="dialog"><button class="primary">Close</button></form>
+  </dialog>
+
+  <script src="js/time.js"></script>
+  <script src="vendor/sync_player.plain.js"></script>
+  <script src="js/session_files.js"></script>
+  <script src="js/made_up_session.js"></script>
+  <script src="js/media.js"></script>
+  <script src="js/plots.js"></script>
+  <script src="js/pictures.js"></script>
+  <script src="js/layout.js"></script>
+  <script src="js/app.js"></script>
+</body>
+</html>

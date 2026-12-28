@@ -4,6 +4,7 @@ This repository contains small, self-contained web utilities, primarily implemen
 
 ## Project Structure & Patterns
 - **Each utility = one HTML file** (optionally with a JS file). Example: `camera_fov.html` + `camera_fov.js`.
+  - One exception: `vidau_sync_viewer/` is a folder of plain scripts, because it merges two large tools. `vidau_sync_viewer.html` only forwards to it, so that the README lists it. Its reasons and plan are in `vidau_sync_viewer/PLAN.md`.
 - **No build step**: All code is plain HTML/JS/CSS, directly runnable in browsers. No npm, bundlers, or frameworks.
 - **No package.json**: There are no Node.js dependencies or scripts.
 - **Data files**: Example calibration JSONs are included for demo/testing.
